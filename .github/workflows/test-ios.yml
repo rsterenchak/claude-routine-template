@@ -1,0 +1,50 @@
+name: Test
+# Builds the app and runs its tests on an iPhone simulator.
+#
+# When it runs:
+# - on a push to main that changes something other than documentation. This is
+#   the independent check that main itself builds and passes after a merge. It
+#   gates nothing: the merge has already happened.
+# - on a pull request that changes something other than documentation, unless
+#   the branch is a Claude run's (claude/...). A Claude run already ran
+#   scripts/xcode-test.sh on that branch before it opened and merged the PR,
+#   and the push to main that follows is tested here.
+# - once a day on main, to catch a runner or Xcode change that breaks the build.
+# - by hand, from the Actions tab.
+#
+# The runner is the repository variable CI_RUNNER, which onboarding sets; it
+# has to be a macOS runner with Xcode. Without the variable it falls back to
+# the label below.
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+  pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+  schedule:
+    - cron: '17 11 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  # A new push to the same pull request, or a newer merge to main, replaces
+  # the run already going.
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    # Never in the template repo itself, which holds this file but no app. A
+    # copy in an onboarded repo is unaffected by the first clause.
+    if: >-
+      github.repository != 'rsterenchak/claude-routine-template' &&
+      (github.event_name != 'pull_request' || !startsWith(github.head_ref, 'claude/'))
+    runs-on: ${{ vars.CI_RUNNER || 'xcode-27' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run the tests
+        run: bash ./scripts/xcode-test.sh

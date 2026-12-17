@@ -26,6 +26,14 @@ run-name: Onboard ${{ inputs.target_repo }}${{ inputs.refresh != 'none' && forma
 #                               post-merge refactor scan step can reach it. Optional.
 #   TODO_INJECTOR_SECRET        Worker shared secret, propagated with the URL. Optional:
 #                               the scan step skips cleanly when either is absent.
+#   ASC_KEY_ID, ASC_ISSUER_ID,  App Store Connect API key, propagated to ios targets only
+#   ASC_KEY_P8                  so testflight.yml can sign and upload. Optional: the
+#                               target's upload passes without uploading until all three
+#                               are set. ASC_TEAM_ID (the Apple team id) is optional too.
+#
+# An ios target also gets the repository VARIABLE CI_RUNNER, which needs
+# ONBOARD_PAT to carry "Variables: read and write"; without it onboard.sh
+# prints the one manual step instead.
 
 on:
   workflow_dispatch:
@@ -39,7 +47,7 @@ on:
         required: false
         type: choice
         default: auto
-        options: [auto, build, served, console, desktop, maui, sql, repo]
+        options: [auto, build, served, console, desktop, maui, ios, sql, repo]
       nickname:
         description: "Inject-target label (blank = repo name)"
         required: false
@@ -152,6 +160,13 @@ jobs:
           # Propagated to maui targets only (onboard.sh gates on shape) for the
           # test.yml live preview upload. Absent here = skipped, nothing breaks.
           APPETIZE_API_TOKEN: ${{ secrets.APPETIZE_API_TOKEN }}
+          # Propagated to ios targets only (onboard.sh gates on shape) so
+          # testflight.yml can sign and upload. Absent here = skipped, and the
+          # target's upload passes without uploading. Nothing breaks.
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          ASC_TEAM_ID: ${{ secrets.ASC_TEAM_ID }}
         run: |
           chmod +x onboard.sh
           ./onboard.sh target-repo

@@ -87,12 +87,15 @@ CHROME=(
   ".github/workflows/claude-scan.yml|.github/workflows/claude-scan.yml"
   ".github/workflows/claude-complexity-scan.yml|.github/workflows/claude-complexity-scan.yml"
   ".github/workflows/run-capture.yml|.github/workflows/run-capture.yml"
-  ".github/workflows/test.yml|.github/workflows/test.yml,.github/workflows/test-dotnet.yml,.github/workflows/test-dotnet-windows.yml,.github/workflows/test-maui.yml"
+  ".github/workflows/test.yml|.github/workflows/test.yml,.github/workflows/test-dotnet.yml,.github/workflows/test-dotnet-windows.yml,.github/workflows/test-maui.yml,.github/workflows/test-ios.yml"
+  ".github/workflows/testflight.yml|.github/workflows/testflight.yml"
   ".github/workflows/deploy.yml|.github/workflows/deploy.yml"
   ".github/workflows/manifest.yml|.github/workflows/manifest.yml,.github/workflows/manifest-dotnet.yml,.github/workflows/manifest-sql.yml,.github/workflows/manifest-doc.yml"
   "scripts/gen-src-manifest.js|scripts/gen-src-manifest.js"
   "scripts/gen-src-manifest.cjs|scripts/gen-src-manifest.cjs"
   "scripts/render-check.mjs|scripts/render-check.mjs"
+  "scripts/xcode-test.sh|scripts/xcode-test.sh"
+  "scripts/testflight-upload.sh|scripts/testflight-upload.sh"
   "docs/mockups/README.md|mockups-README.md"
 )
 # GENERATED: written by a managed workflow, not by onboard.sh, so there is no
@@ -112,6 +115,7 @@ AUTHORED=(
   "assignment.md"
   "project.md"
   "TODO.md"
+  "scripts/ios-config.sh"
 )
 # Repo secrets onboard.sh sets.
 SECRETS=(
@@ -121,6 +125,10 @@ SECRETS=(
   TODO_INJECTOR_URL
   TODO_INJECTOR_SECRET
   APPETIZE_API_TOKEN
+  ASC_KEY_ID
+  ASC_ISSUER_ID
+  ASC_KEY_P8
+  ASC_TEAM_ID
 )
 # ─────────────────────────────────────────────────────────────────
 # Arguments
@@ -464,6 +472,11 @@ if true; then
       else echo "  ${c_red}FAILED${c_rst} secret $s: $out"; sec_fail=true; fi
     done
     [ "$sec_fail" = "false" ] && SECRETS_DONE=true
+    # The one repository variable onboard.sh sets (ios shape only). Absent on
+    # every other repo, which is the desired end state, so a failure is quiet.
+    if gh variable delete CI_RUNNER --repo "$REPO_FOR_GH" >/dev/null 2>&1; then
+      echo "  ${c_grn}deleted${c_rst} variable CI_RUNNER"
+    fi
   fi
   if [ -n "${SUPABASE_URL:-}" ] && [ -n "${SUPABASE_SERVICE_ROLE_KEY:-}" ] && [ -n "${ONBOARD_USER_ID:-}" ] && [ -n "$REPO_FOR_GH" ]; then
     reg_base="${SUPABASE_URL%/}"

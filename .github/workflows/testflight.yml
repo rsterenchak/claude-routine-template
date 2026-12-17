@@ -1,0 +1,84 @@
+name: TestFlight
+# Builds the app for iPhone, signs it and uploads it to TestFlight, so a new
+# build reaches a tester's phone without a Mac.
+#
+# When it runs:
+# - after the Test workflow passes on a push to main. A merge that changes only
+#   documentation starts no test, so it uploads nothing.
+# - on the first of each month, because a TestFlight build stops opening 90
+#   days after it was uploaded.
+# - by hand, from the Actions tab. Tick "skip_upload" there to build, sign and
+#   check without uploading, which is the way to try the signing on a new repo.
+#
+# It needs the repository secrets ASC_KEY_ID, ASC_ISSUER_ID and ASC_KEY_P8 (an
+# App Store Connect API key). Until all three are set the job stops early and
+# passes, so a new repo is not red before its key is added. ASC_TEAM_ID is
+# optional; see scripts/testflight-upload.sh.
+#
+# The runner is the repository variable CI_RUNNER, which onboarding sets; it
+# has to be a macOS runner with Xcode. Without the variable it falls back to
+# the label below.
+on:
+  workflow_run:
+    workflows: [Test]
+    types: [completed]
+    branches: [main]
+  schedule:
+    - cron: '41 9 1 * *'
+  workflow_dispatch:
+    inputs:
+      skip_upload:
+        description: "Build, sign and check, but upload nothing"
+        required: false
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  # One upload at a time, in order. A later one waits; it is not cancelled.
+  group: testflight
+  cancel-in-progress: false
+jobs:
+  upload:
+    # After a test run, upload only when that run passed and was for a push.
+    # The daily scheduled test and pull request tests upload nothing. Never in
+    # the template repo itself, which holds this file but no app.
+    if: >-
+      github.repository != 'rsterenchak/claude-routine-template' &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push'))
+    runs-on: ${{ vars.CI_RUNNER || 'xcode-27' }}
+    timeout-minutes: 45
+    steps:
+      - name: Check that the App Store Connect key is set
+        id: key
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          if [ -n "$ASC_KEY_ID" ] && [ -n "$ASC_ISSUER_ID" ] && [ -n "$ASC_KEY_P8" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "Nothing uploaded: the secrets ASC_KEY_ID, ASC_ISSUER_ID and ASC_KEY_P8 are not all set on this repository." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.key.outputs.present == 'true'
+        with:
+          # The commit the test run passed on, not whatever main is by now.
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - name: Archive, sign and upload
+        if: steps.key.outputs.present == 'true'
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          ASC_TEAM_ID: ${{ secrets.ASC_TEAM_ID }}
+          BUILD_NUMBER: ${{ github.run_number }}
+          SKIP_UPLOAD: ${{ inputs.skip_upload && '1' || '' }}
+        run: bash ./scripts/testflight-upload.sh
+      - name: Remove the key from the runner
+        if: always()
+        run: rm -rf "$HOME/.appstoreconnect"

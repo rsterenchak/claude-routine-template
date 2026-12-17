@@ -91,6 +91,11 @@ NODE_FILES=(
 #     maui-android workload). No web deploy, no manifest. Fetched from the
 #     template as test-maui.yml -> test.yml. Detected BEFORE desktop, since a
 #     MAUI multi-target usually lists net*-windows too.
+#   ios (native iPhone app, Xcode project): build + test on a macOS runner via
+#     scripts/xcode-test.sh, and a TestFlight upload after tests pass on main.
+#     Fetched as test-ios.yml -> test.yml plus testflight.yml and two scripts.
+#     Detected by an *.xcodeproj in a repo with no package.json and no .NET
+#     project, so a React Native or MAUI repo's ios/ folder does not match.
 #   sql (.sql schema/migrations repo): no build, no test. Publishes a source
 #     manifest in sql mode (CREATE TABLE -> column outline) served from main
 #     root, like the .NET manifest path. Gets manifest-sql.yml -> manifest.yml
@@ -106,6 +111,19 @@ CONSOLE_FILES=( ".github/workflows/test-dotnet.yml>.github/workflows/test.yml" )
 CAPTURE_FILES=( ".github/workflows/run-capture.yml" )
 DESKTOP_FILES=( ".github/workflows/test-dotnet-windows.yml>.github/workflows/test.yml" )
 MAUI_FILES=( ".github/workflows/test-maui.yml>.github/workflows/test.yml" )
+# ios (a native iPhone app in an Xcode project): builds and tests on a macOS
+# runner and uploads to TestFlight. No web deploy, no manifest. The two scripts
+# are managed copies (refreshed like the generators); scripts/ios-config.sh is
+# the one authored file that holds the app's own values, written once and never
+# overwritten. The template stores it at the root as ios-config.sh, so it is
+# never mistaken for a script the template repo itself runs.
+IOS_FILES=(
+  ".github/workflows/test-ios.yml>.github/workflows/test.yml"
+  ".github/workflows/testflight.yml"
+  "scripts/xcode-test.sh"
+  "scripts/testflight-upload.sh"
+  "ios-config.sh>scripts/ios-config.sh"
+)
 # .NET manifest publishing — the (CommonJS) scanner + a publish workflow that
 # runs it in csharp mode, commits src-manifest.json to main and publishes the
 # generated files alone to gh-pages, which is what Pages serves, so the
@@ -521,10 +539,46 @@ if find "$TARGET" -maxdepth 2 \( -name '*.csproj' -o -name '*.sln' -o -name '*.s
     IS_DESKTOP="true"
   fi
 fi
+# ── iOS / Xcode detection ──
+# A native iPhone app: an *.xcodeproj (a directory) within three levels, in a
+# repo that is neither Node nor .NET. Both of those also carry an Xcode project
+# when they target iOS (React Native's ios/, a MAUI head), and they keep their
+# own shape, so they are excluded here rather than ordered around.
+IS_IOS="false"
+IOS_PROJ=""
+if [ "$IS_DOTNET" != "true" ] && [ -z "$PKG" ]; then
+  IOS_PROJ="$(find "$TARGET" -maxdepth 3 -name '*.xcodeproj' -not -path '*/.git/*' -not -path '*/Pods/*' -not -path '*/node_modules/*' 2>/dev/null | sort | head -1)"
+  [ -n "$IOS_PROJ" ] && IS_IOS="true"
+fi
+# The values an ios repo reports, whether the shape was detected or picked by
+# hand. Called again after the shape prompt, because an override to ios on a
+# repo with no Xcode project yet has detected nothing.
+ios_values() {
+  TEST_CMD="bash ./scripts/xcode-test.sh"
+  BUILD_CMD="bash ./scripts/xcode-test.sh build"
+  MANIFEST_VARIANT="(none — ios project)"
+  WORKING_DIR="."
+  SRC_PREFIX=""
+  IOS_TEST_DIR=""
+  if [ -n "$IOS_PROJ" ]; then
+    # Source lives beside the .xcodeproj: MyApp/MyApp.xcodeproj -> MyApp/.
+    local projdir; projdir="$(dirname "${IOS_PROJ#$TARGET/}")"
+    [ "$projdir" != "." ] && SRC_PREFIX="$projdir/"
+    # The unit test folder, by Xcode's naming (MyAppTests, not MyAppUITests).
+    local t; t="$(find "$(dirname "$IOS_PROJ")" -maxdepth 1 -type d -name '*Tests' -not -name '*UITests' 2>/dev/null | sort | head -1)"
+    [ -n "$t" ] && IOS_TEST_DIR="${t#$TARGET/}/"
+  fi
+  return 0
+}
 IS_ESM="false"
 TEST_CMD="(not detected — fill in manually)"
 BUILD_CMD="(not detected — fill in manually)"
-if [ "$IS_DOTNET" = "true" ]; then
+if [ "$IS_IOS" = "true" ]; then
+  SHAPE="ios"
+  SHAPE_REASON="Xcode project ($(basename "$IOS_PROJ")) — builds and tests on a macOS runner, uploads to TestFlight"
+  WD_ABS="$TARGET"
+  ios_values
+elif [ "$IS_DOTNET" = "true" ]; then
   # .NET project — fixed dotnet commands. console builds cross-platform on
   # ubuntu; desktop (WinForms/WPF) needs windows-latest. Shapes differ only in
   # which test workflow is fetched.
@@ -572,7 +626,7 @@ else
   info "No package.json found — this may not be a Node project, or the layout is unusual."
   info "WORKING_DIR defaults to '.'; you'll fill in commands manually."
 fi
-if [ "$IS_DOTNET" != "true" ]; then
+if [ "$IS_DOTNET" != "true" ] && [ "$IS_IOS" != "true" ]; then
   # Source directory detection — look for a src/ relative to the working dir.
   SRC_PREFIX="(not detected — fill in manually, e.g. src/)"
   WD_ABS="$TARGET"
@@ -670,6 +724,10 @@ echo "  working dir:      $WORKING_DIR"
 if [ "$SHAPE" = "console" ] || [ "$SHAPE" = "desktop" ] || [ "$SHAPE" = "maui" ]; then
   echo "  language:         C# / .NET"
   echo "  manifest variant: gen-src-manifest.js (csharp mode — published to Pages)"
+elif [ "$SHAPE" = "ios" ]; then
+  ios_disp="none found yet"; [ -n "$IOS_PROJ" ] && ios_disp="${IOS_PROJ#$TARGET/}"
+  echo "  language:         Swift (Xcode project: $ios_disp)"
+  echo "  manifest variant: none (ios — no manifest publishing)"
 elif [ "$SHAPE" = "sql" ]; then
   echo "  type:             SQL (schema/migrations repo — no build, test, or deploy)"
   echo "  manifest variant: gen-src-manifest.js (sql mode — published to Pages)"
@@ -690,13 +748,14 @@ echo "  ${c_dim}served-from-source -> manifest.yml (regenerate + commit manifest
 echo "  ${c_dim}console          -> dotnet test (ubuntu) + publish src-manifest.json to Pages${c_rst}"
 echo "  ${c_dim}desktop          -> dotnet test (windows-latest, WinForms/WPF) + manifest to Pages${c_rst}"
 echo "  ${c_dim}maui             -> dotnet MAUI Android build (ubuntu) + manifest to Pages${c_rst}"
+echo "  ${c_dim}ios              -> Xcode build + test (macOS runner) + TestFlight upload, no manifest${c_rst}"
 echo "  ${c_dim}sql              -> .sql schema/migrations: publish table-outline manifest to Pages${c_rst}"
 echo "  ${c_dim}repo-only        -> backlog/storage repo: routine + TODO only, no test/deploy/manifest${c_rst}"
 echo
 if [ "$SHAPE" = "console" ] || [ "$SHAPE" = "desktop" ] || [ "$SHAPE" = "maui" ]; then
-  ni_read shape_confirm "Detected a C#/.NET $SHAPE project. Correct? [Y/n, or 'build'/'served'/'console'/'desktop'/'maui'/'sql'/'repo' to override] " "${ONBOARD_SHAPE:-y}"
+  ni_read shape_confirm "Detected a C#/.NET $SHAPE project. Correct? [Y/n, or 'build'/'served'/'console'/'desktop'/'maui'/'ios'/'sql'/'repo' to override] " "${ONBOARD_SHAPE:-y}"
 else
-  ni_read shape_confirm "Is the deploy shape correct? [Y/n, or type 'build'/'served'/'console'/'desktop'/'maui'/'sql'/'repo' to override] " "${ONBOARD_SHAPE:-y}"
+  ni_read shape_confirm "Is the deploy shape correct? [Y/n, or type 'build'/'served'/'console'/'desktop'/'maui'/'ios'/'sql'/'repo' to override] " "${ONBOARD_SHAPE:-y}"
 fi
 case "$shape_confirm" in
   ""|[yY]|[yY][eE][sS]) ;;
@@ -705,10 +764,11 @@ case "$shape_confirm" in
   console*|[cC]) SHAPE="console"; echo "  -> overridden to console" ;;
   desktop*|[dD]) SHAPE="desktop"; echo "  -> overridden to desktop" ;;
   maui*|[mM]) SHAPE="maui"; echo "  -> overridden to maui" ;;
+  ios*|[iI]) SHAPE="ios"; echo "  -> overridden to ios" ;;
   [sS][qQ][lL]*) SHAPE="sql"; echo "  -> overridden to sql" ;;
   repo*|none*|[rR]) SHAPE="repo-only"; echo "  -> overridden to repo-only" ;;
   [nN]|[nN][oO])
-    echo "Which shape? Type 'build', 'served', 'console', 'desktop', 'maui', 'sql', or 'repo':"
+    echo "Which shape? Type 'build', 'served', 'console', 'desktop', 'maui', 'ios', 'sql', or 'repo':"
     ni_read shape_pick "" "${ONBOARD_SHAPE:-repo}"
     case "$shape_pick" in
       build*) SHAPE="build-pipeline" ;;
@@ -716,14 +776,22 @@ case "$shape_confirm" in
       console*|[cC]) SHAPE="console" ;;
       desktop*|[dD]) SHAPE="desktop" ;;
       maui*|[mM]) SHAPE="maui" ;;
+      ios*|[iI]) SHAPE="ios" ;;
       [sS][qQ][lL]*) SHAPE="sql" ;;
       repo*|none*|[rR]) SHAPE="repo-only" ;;
-      *) echo "Unrecognized. Aborting — re-run and pick build, served, console, desktop, maui, sql, or repo."; exit 1 ;;
+      *) echo "Unrecognized. Aborting — re-run and pick build, served, console, desktop, maui, ios, sql, or repo."; exit 1 ;;
     esac
     echo "  -> set to $SHAPE"
     ;;
   *) echo "Unrecognized response. Aborting."; exit 1 ;;
 esac
+# ios picked by hand (or confirmed): report the ios command set even when no
+# Xcode project was there to detect, so nothing below reads another shape's
+# leftovers. Idempotent on a detected ios repo.
+if [ "$SHAPE" = "ios" ]; then
+  ios_values
+  [ "$IS_IOS" != "true" ] && SHAPE_REASON="ios picked by hand — no Xcode project detected in this repo"
+fi
 echo
 # ─────────────────────────────────────────────────────────────────
 # 2b. Project purpose — personal vs assignment
@@ -796,6 +864,9 @@ case "$SHAPE" in
     ;;
   maui)
     TEMPLATE_FILES+=( "${MAUI_FILES[@]}" "${DOTNET_MANIFEST_FILES[@]}" )
+    ;;
+  ios)
+    TEMPLATE_FILES+=( "${IOS_FILES[@]}" )   # no manifest generator reads Swift
     ;;
   sql)
     TEMPLATE_FILES+=( "${SQL_MANIFEST_FILES[@]}" )   # manifest only — nothing to test
@@ -899,6 +970,8 @@ wf_backfill_pairs() {
       printf 'INSTALL_COMMAND=dotnet restore\nTEST_COMMAND=dotnet test\nBUILD_COMMAND=dotnet build\n' ;;
     sql|repo-only)
       printf 'INSTALL_COMMAND=none\nTEST_COMMAND=none\nBUILD_COMMAND=none\n' ;;
+    ios)
+      printf 'INSTALL_COMMAND=none\nTEST_COMMAND=bash ./scripts/xcode-test.sh\nBUILD_COMMAND=bash ./scripts/xcode-test.sh build\n' ;;
     *)
       local t="${TEST_CMD:-npm test}";       [ "${t#\(}" != "$t" ] && t="npm test"
       local b="${BUILD_CMD:-npm run build}"; [ "${b#\(}" != "$b" ] && b="npm run build"
@@ -968,7 +1041,7 @@ for f in "${TEMPLATE_FILES[@]}"; do
             fi
             rm -f "$rc_tmp"
           fi ;;
-        */scripts/gen-src-manifest.*|scripts/gen-src-manifest.*|*/scripts/render-check.mjs|scripts/render-check.mjs)
+        */scripts/gen-src-manifest.*|scripts/gen-src-manifest.*|*/scripts/render-check.mjs|scripts/render-check.mjs|scripts/xcode-test.sh|scripts/testflight-upload.sh)
           gm_src="${f%%>*}"
           rc_tmp="$(mktemp)"
           gm_canon="$(rc_canon_path_any "$SCRIPT_DIR" "$RAW_BASE" "$gm_src" "$rc_tmp")" || gm_canon=""
@@ -1095,12 +1168,23 @@ if [ -n "$PREFLIGHT" ]; then
       PF_WARN+=("found ${pf_exe} runnable non-test Exe project(s) — run-capture.yml auto-discovery needs exactly one or the Capture card returns nothing")
     fi
   fi
+  if [ "$SHAPE" = "ios" ]; then
+    if [ -z "$IOS_PROJ" ]; then
+      PF_WARN+=("no Xcode project found — create the app in Xcode and commit its .xcodeproj, or test.yml and testflight.yml have nothing to build")
+    elif ! find "$IOS_PROJ/xcshareddata/xcschemes" -name '*.xcscheme' 2>/dev/null | grep -q .; then
+      PF_WARN+=("$(basename "$IOS_PROJ") has no shared scheme — in Xcode tick Shared under Product > Scheme > Manage Schemes and commit it, or CI cannot see the scheme")
+    fi
+    if [ -n "$IOS_PROJ" ] && [ -z "$IOS_TEST_DIR" ]; then
+      PF_WARN+=("no unit test folder found beside the Xcode project — xcodebuild test fails on a scheme with no tests; add a test target, or set IOS_SKIP_TESTS=1 in scripts/ios-config.sh until there is one")
+    fi
+  fi
   # The per-shape VALUE block runs later in the script, so MANIFEST_VARIANT and
   # the install command still hold pre-override detection values at this point.
   # Mirror the final values here rather than reporting stale ones.
   case "$SHAPE" in
     console|desktop|maui) pf_install="dotnet restore"; pf_manifest="gen-src-manifest.js" ;;
     sql)                  pf_install="none";           pf_manifest="gen-src-manifest.js" ;;
+    ios)                  pf_install="none";           pf_manifest="(none)" ;;
     repo-only)            pf_install="none";           pf_manifest="(none)" ;;
     *)                    pf_install="npm install";    pf_manifest="$MANIFEST_VARIANT" ;;
   esac
@@ -1213,7 +1297,7 @@ for f in "${TEMPLATE_FILES[@]}"; do
             fi
             bf_keep "$bf_canon"; rm -f "$bf_tmp"
           fi ;;
-        */scripts/gen-src-manifest.*|scripts/gen-src-manifest.*|*/scripts/render-check.mjs|scripts/render-check.mjs)
+        */scripts/gen-src-manifest.*|scripts/gen-src-manifest.*|*/scripts/render-check.mjs|scripts/render-check.mjs|scripts/xcode-test.sh|scripts/testflight-upload.sh)
           # Verbatim, no placeholders; dest may be WORKING_DIR-prefixed (see
           # dest_path_for) while history is walked at the plain SRC path.
           bf_tmp="$(mktemp)"
@@ -1363,6 +1447,7 @@ PROJECT_DESCRIPTION="${IN_DESC:-(fill in a one-line description)}"
 # as the repo's stack.
 case "$SHAPE" in
   maui)      STACK_DEFAULT="C# / .NET MAUI (Android head)" ;;
+  ios)       STACK_DEFAULT="Swift, built with Xcode for iPhone" ;;
   desktop)   STACK_DEFAULT="C# / .NET desktop (WinForms/WPF)" ;;
   console)   STACK_DEFAULT="C# / .NET console" ;;
   sql)       STACK_DEFAULT="SQL" ;;
@@ -1416,6 +1501,17 @@ elif [ "$SHAPE" = "sql" ]; then
   DEPLOY_TARGET_VAL="GitHub Pages (source manifest only — no app deploy)"
   SRC_DIR_VAL=""
   MANIFEST_SRC_ROOT_VAL="${SRC_PREFIX%/}"
+elif [ "$SHAPE" = "ios" ]; then
+  # Native iPhone app. One script builds and tests (it needs a Mac with Xcode,
+  # which is why claude-run.yml takes its runner from the CI_RUNNER variable),
+  # and testflight.yml is the deploy. No manifest: the generator reads no Swift.
+  TEST_CMD_VAL="bash ./scripts/xcode-test.sh"
+  BUILD_CMD_VAL="bash ./scripts/xcode-test.sh build"
+  INSTALL_CMD_VAL="none"
+  BUILD_DIR_VAL="n/a"
+  DEPLOY_TARGET_VAL="TestFlight (testflight.yml uploads a build after the Test workflow passes on main)"
+  SRC_DIR_VAL="$SRC_PREFIX"
+  [ -n "${IOS_TEST_DIR:-}" ] && TEST_DIR_VAL="$IOS_TEST_DIR"
 elif [ "$SHAPE" = "repo-only" ]; then
   # Backlog/storage repo — no build pipeline. These read as "none" in the filled
   # CLAUDE.md/routine.md, which use the values descriptively (not as forced runs).
@@ -1493,6 +1589,7 @@ case "$SHAPE" in
   desktop)            PLACEHOLDER_FILES+=( ".github/workflows/manifest.yml" ) ;;
   maui)               PLACEHOLDER_FILES+=( ".github/workflows/manifest.yml" ) ;;
   sql)                PLACEHOLDER_FILES+=( ".github/workflows/manifest.yml" ) ;;
+  ios)                : ;;  # testflight.yml and the scripts carry no placeholders
   repo-only)          : ;;  # repo-only has no shape-specific workflow
 esac
 for pf in "${PLACEHOLDER_FILES[@]}"; do
@@ -1535,6 +1632,11 @@ GH_SECRET_DONE=false
 GH_SUPABASE_DONE=false
 GH_INJECTOR_DONE=false
 GH_APPETIZE_DONE=false
+GH_ASC_DONE=false
+GH_RUNNER_DONE=false
+# The macOS runner an ios repo builds on. One value, read here and nowhere
+# else; the workflows take it from the CI_RUNNER repository variable.
+IOS_RUNNER_VAL="${ONBOARD_IOS_RUNNER:-xcode-27}"
 if [ "$USE_GH" = "true" ]; then
   REPO_FOR_GH="$(cd "$TARGET" && git remote get-url origin 2>/dev/null | sed -E 's#.*[:/]([^/]+/[^/]+?)(\.git)?$#\1#' || echo "")"
   if [ -z "$REPO_FOR_GH" ] || [ "$REPO_FOR_GH" = "<owner>/<repo>" ]; then
@@ -1586,8 +1688,8 @@ if [ "$USE_GH" = "true" ]; then
         # root, like served-from-source) so the Structure tab can fetch it.
         enable_pages_main_root " (serves src-manifest.json)"
         ;;
-      repo-only)
-        # No Pages for repo-only — no manifest to serve.
+      ios|repo-only)
+        # No Pages for ios or repo-only — no manifest to serve.
         ;;
     esac
     # 3. OAuth secret — optional, prompted separately because it requires the
@@ -1713,6 +1815,63 @@ if [ "$USE_GH" = "true" ]; then
           ;;
         *)
           echo "  ${c_dim}-> live preview upload will skip on this repo (see step below)${c_rst}"
+          ;;
+      esac
+    fi
+    # 7. ios only: the runner variable and the App Store Connect key.
+    if [ "$SHAPE" = "ios" ]; then
+      echo
+      # claude-run.yml, test.yml and testflight.yml all read CI_RUNNER. Without
+      # it claude-run.yml falls back to ubuntu-latest, where xcodebuild does not
+      # exist, so every run would fail at its test step.
+      if gh variable set CI_RUNNER --repo "$REPO_FOR_GH" --body "$IOS_RUNNER_VAL" >/dev/null 2>&1; then
+        echo "  ${c_grn}set${c_rst}    CI_RUNNER variable: $IOS_RUNNER_VAL (the macOS runner the workflows use)"
+        GH_RUNNER_DONE=true
+      else
+        echo "  ${c_red}FAILED${c_rst} couldn't set the CI_RUNNER variable (the token needs Variables: read and write; or add it manually — see the step below)"
+      fi
+      # One App Store Connect API key signs and uploads every app on the
+      # account, so it is the same three values each time (or carried from the
+      # template's secrets on a CI run). Optional: testflight.yml passes without
+      # uploading until all three are set. The .p8 is several lines, so an
+      # interactive run takes a path to the file rather than a paste.
+      asc_have=n
+      if [ -n "${ASC_KEY_ID:-}" ] && [ -n "${ASC_ISSUER_ID:-}" ] && [ -n "${ASC_KEY_P8:-}" ]; then asc_have=y; fi
+      ni_read asc_confirm "  Add the App Store Connect key secrets (TestFlight uploads) now? [y/N] " "$asc_have"
+      case "$asc_confirm" in
+        [yY]|[yY][eE][sS])
+          ni_read asc_key_id "    ASC_KEY_ID (the key's id): " "${ASC_KEY_ID:-}"
+          ni_read asc_issuer_id "    ASC_ISSUER_ID (the issuer id): " "${ASC_ISSUER_ID:-}"
+          asc_p8="${ASC_KEY_P8:-}"
+          if [ -z "$NONINTERACTIVE" ]; then
+            ni_read asc_p8_path "    Path to the key's AuthKey_....p8 file: " ""
+            asc_p8_path="${asc_p8_path/#\~/$HOME}"
+            asc_p8=""
+            if [ -n "$asc_p8_path" ] && [ -f "$asc_p8_path" ]; then asc_p8="$(cat "$asc_p8_path")"; fi
+          fi
+          if [ -n "$asc_key_id" ] && [ -n "$asc_issuer_id" ] && [ -n "$asc_p8" ]; then
+            asc_ok=true
+            printf '%s' "$asc_key_id" | gh secret set ASC_KEY_ID --repo "$REPO_FOR_GH" >/dev/null 2>&1 || asc_ok=false
+            printf '%s' "$asc_issuer_id" | gh secret set ASC_ISSUER_ID --repo "$REPO_FOR_GH" >/dev/null 2>&1 || asc_ok=false
+            printf '%s\n' "$asc_p8" | gh secret set ASC_KEY_P8 --repo "$REPO_FOR_GH" >/dev/null 2>&1 || asc_ok=false
+            # The team id is not secret, but it rides the same way so a project
+            # with no team picked in Xcode can still be signed. Optional.
+            if [ -n "${ASC_TEAM_ID:-}" ]; then
+              printf '%s' "$ASC_TEAM_ID" | gh secret set ASC_TEAM_ID --repo "$REPO_FOR_GH" >/dev/null 2>&1 || asc_ok=false
+            fi
+            if [ "$asc_ok" = "true" ]; then
+              echo "  ${c_grn}set${c_rst}    ASC_KEY_ID + ASC_ISSUER_ID + ASC_KEY_P8 secrets"
+              GH_ASC_DONE=true
+            else
+              echo "  ${c_red}FAILED${c_rst} couldn't set the App Store Connect secrets (add manually in Settings -> Secrets and variables -> Actions)"
+            fi
+          else
+            echo "  ${c_yel}skip${c_rst}   a value was empty or the .p8 file was not found, skipped"
+          fi
+          unset asc_p8
+          ;;
+        *)
+          echo "  ${c_dim}-> testflight.yml will pass without uploading on this repo (see step below)${c_rst}"
           ;;
       esac
     fi
@@ -2032,6 +2191,29 @@ if [ "$SHAPE" = "maui" ]; then
   echo "       inject_targets row (needs the Supabase secrets above). Without them, copy"
   echo "       the publicKey from that run's summary into the repository VARIABLE"
   echo "       APPETIZE_PUBLIC_KEY (Settings -> Secrets and variables -> Actions -> Variables)."
+  echo
+fi
+# Step 3e-3g: ios only — the runner variable, the App Store Connect key, and
+# the part only Apple's side can do.
+if [ "$SHAPE" = "ios" ]; then
+  if [ "${GH_RUNNER_DONE:-false}" = "true" ]; then
+    echo "  3e. ${c_grn}[DONE via gh CLI ✓]${c_rst} CI_RUNNER variable set to $IOS_RUNNER_VAL."
+  else
+    echo "  3e. ${c_yel}Needed:${c_rst} add the repository VARIABLE CI_RUNNER = $IOS_RUNNER_VAL"
+    echo "       Settings -> Secrets and variables -> Actions -> Variables"
+    echo "       claude-run.yml builds on ubuntu-latest without it, where Xcode does not exist."
+  fi
+  echo "       This repo must be allowed to use that runner, the same way the repos already on it are."
+  if [ "${GH_ASC_DONE:-false}" = "true" ]; then
+    echo "  3f. ${c_grn}[DONE via gh CLI ✓]${c_rst} ASC_KEY_ID + ASC_ISSUER_ID + ASC_KEY_P8 secrets already set."
+  else
+    echo "  3f. ${c_dim}For TestFlight:${c_rst} add the secrets ASC_KEY_ID, ASC_ISSUER_ID and ASC_KEY_P8"
+    echo "       (an App Store Connect API key; the same key works for every app on the account)."
+    echo "       testflight.yml passes without uploading until all three are set."
+  fi
+  echo "  3g. In App Store Connect, create the app record for this app's bundle id before the"
+  echo "       first upload, then add testers in its TestFlight tab. Try the signing first with"
+  echo "       Actions -> TestFlight -> Run workflow -> skip_upload."
   echo
 fi
 # Step 4: inject registry — the repo must be a row in Supabase inject_targets for

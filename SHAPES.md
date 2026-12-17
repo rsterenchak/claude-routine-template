@@ -381,6 +381,84 @@ No Capture card — there is no runnable head.
 
 ---
 
+## ios
+
+Native iPhone app in an Xcode project. Swift, SwiftUI, SpriteKit, WidgetKit.
+
+**No template** — an Xcode project carries a bundle id and a team that belong to
+one app and one account. Create the project in Xcode on a Mac, then onboard.
+
+This is the least-proven shape. The scripts are the ones `Anchor_Habits` ships
+with, with that app's names taken out, and no second app has uploaded through
+them yet.
+
+**1 · Clone the repo on the Mac** — create it on GitHub first, empty, with a README so `main` exists
+
+```bash
+git clone https://github.com/OWNER/REPO.git && cd REPO
+```
+
+**2 · Create the app in Xcode**: File > New > Project > iOS > App, saved into the
+clone. Tick "Include Tests" and pick your team. Xcode writes
+`MyApp/MyApp.xcodeproj`; leave it one folder down. Then share the scheme
+(Product > Scheme > Manage Schemes, tick Shared), or it is not in the repo and CI
+cannot see it.
+
+**3 · Commit and push**, then Check from the app.
+
+```bash
+git add -A && git commit -m "Add the Xcode project" && git push
+```
+
+**Onboarding adds:** `test.yml` (build and test on a macOS runner),
+`testflight.yml`, `scripts/xcode-test.sh`, `scripts/testflight-upload.sh`,
+`scripts/ios-config.sh`. No manifest and no Pages.
+
+**Gotchas**
+- **It needs a Mac runner.** Xcode does not exist on Linux. `claude-run.yml`,
+  `test.yml` and `testflight.yml` take their runner from the repository variable
+  `CI_RUNNER`, which onboarding sets to `xcode-27`. The repo has to be allowed to
+  use that runner. Setting the variable needs `ONBOARD_PAT` to carry
+  "Variables: read and write"; without it onboarding prints the manual step, and
+  until the variable exists every Claude run fails at its test step.
+- **Detection needs the `.xcodeproj`, and no `package.json` or .NET project.** A
+  new repo with only a README resolves to `repo-only`. Push the Xcode project
+  first, or pick `ios` at the shape prompt. A React Native or MAUI repo keeps its
+  own shape even though it has an `ios/` folder.
+- **Share the scheme.** An unshared scheme lives in your user data, not in the
+  repo. Preflight warns when the project has none.
+- **Have a test target, or say so.** `xcodebuild test` fails on a scheme with no
+  tests. Until there is one, set `IOS_SKIP_TESTS=1` in `scripts/ios-config.sh`,
+  and know that nothing then checks a change before it merges.
+- **TestFlight needs three secrets**: `ASC_KEY_ID`, `ASC_ISSUER_ID` and
+  `ASC_KEY_P8`, an App Store Connect API key. One key works for every app on the
+  account. One-tap onboarding copies them from this repo's secrets; a laptop run
+  asks for the ids and the path to the `.p8` file. Until all three are set,
+  `testflight.yml` passes without uploading.
+- **Create the app record in App Store Connect before the first upload**, with
+  the same bundle id as the Xcode project. The key can make certificates and
+  profiles; it does not make the app.
+- **Try the signing before the first real upload.** Actions > TestFlight > Run
+  workflow > `skip_upload` builds, signs and checks, and uploads nothing.
+- **App-specific values go in `scripts/ios-config.sh`.** The two scripts are
+  managed copies and a refresh overwrites them; the config file is written once
+  and never touched again. With it empty the scripts use the one project in the
+  repo, the scheme named after it, the bundle ids in the built app and each
+  target's `CODE_SIGN_ENTITLEMENTS`.
+- **Entitlements are read by target name.** The upload script looks up each
+  bundle's entitlements file under the target named like the product
+  (`MyApp.app` > target `MyApp`). A target whose product has a different name
+  needs its file named in `scripts/ios-config.sh`, or it ships without them.
+  Set `IOS_REQUIRED_ENTITLEMENT` to an App Group id and the upload stops when a
+  bundle lacks it.
+- **A TestFlight build stops opening 90 days after upload.** `testflight.yml`
+  runs on the first of each month for that reason.
+- **No Structure tab.** The manifest generator reads no Swift, so nothing is
+  published and the file picker stays in free-text mode, as on `repo-only`. Fill
+  in "Key files" in `CLAUDE.md`.
+
+---
+
 ## sql
 
 Schema and migrations, no application code. Advanced Data Management.

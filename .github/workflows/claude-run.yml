@@ -36,7 +36,10 @@ concurrency:
   cancel-in-progress: false
 jobs:
   run:
-    runs-on: ubuntu-latest
+    # The repository variable CI_RUNNER picks the runner. Onboarding sets it on a
+    # shape that cannot build on Linux (ios needs a Mac with Xcode); every other
+    # repo has no such variable and runs on ubuntu-latest.
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4

@@ -41,6 +41,15 @@ A C# project has a `.csproj`/`.sln` and no `package.json`. It doesn't deploy a s
 
 All three: manifest via `manifest-dotnet.yml` → `manifest.yml` (csharp mode), served from `main`/root. Lens: Code + Types. Deploy: none.
 
+### iOS shape
+
+**Ios** — a native iPhone app in an Xcode project (an `*.xcodeproj`, no `package.json`, no `.csproj`). It builds and tests on a macOS runner and uploads to TestFlight. It publishes no manifest.
+- Test: `test-ios.yml` → `test.yml`, which runs `scripts/xcode-test.sh` on the runner named by the `CI_RUNNER` repository variable
+- Deploy: `testflight.yml` runs `scripts/testflight-upload.sh` after the Test workflow passes on `main`, monthly, and by hand
+- App-specific values: `scripts/ios-config.sh` (stored in this repo as `ios-config.sh`), written once and never refreshed
+- Secrets: `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8`; the upload passes without uploading until they are set
+- Manifest / lens: none
+
 ### SQL shape
 
 **Sql** — a `.sql` schema/migrations repo (no `package.json`, no `.csproj`). Like the .NET shapes it doesn't build, test, or deploy, but it **does** publish a source manifest (sql mode) — a recursive `.sql` walk that extracts each `CREATE TABLE` and its columns/constraints — served from `main`/root, so the Structure tab gets a Code lens **and** a SQL lens (table → column outline, with foreign keys shown inline).
@@ -84,6 +93,8 @@ You pick the shape during onboarding. `onboard.sh` detects it — the web shapes
 │       ├── test-dotnet.yml         # CONSOLE shape: dotnet build + test on ubuntu (→ test.yml)
 │       ├── test-dotnet-windows.yml # DESKTOP shape: dotnet build + test on windows-latest (→ test.yml)
 │       ├── test-maui.yml           # MAUI shape: dotnet MAUI Android build on ubuntu (→ test.yml)
+│       ├── test-ios.yml            # IOS shape: Xcode build + test on a macOS runner (→ test.yml)
+│       ├── testflight.yml          # IOS shape: sign and upload to TestFlight
 │       ├── deploy.yml              # BUILD-PIPELINE: build + manifest to dist/ + publish to gh-pages
 │       ├── manifest.yml            # SERVED-FROM-SOURCE: regenerate + commit web manifest to root
 │       ├── manifest-dotnet.yml     # .NET shapes: publish csharp-mode manifest to root (→ manifest.yml)
@@ -99,6 +110,7 @@ Which files a shape uses:
 - **Web:** the npm `test.yml`, one generator variant, and one of `deploy.yml` / `manifest.yml`.
 - **.NET (console/desktop/maui):** `claude-run.yml` + one dotnet test workflow (from `test-dotnet.yml` / `test-dotnet-windows.yml` / `test-maui.yml`) + the generator + `manifest-dotnet.yml` + the routine docs. No web workflows, no `.cjs` (a .NET repo has no `package.json`, so no ESM ambiguity — it keeps the `.js`).
 - **SQL:** `claude-run.yml` + the generator + `manifest-sql.yml` + the routine docs. No test workflow (nothing to test in a schema repo), no web workflows, no `.cjs`.
+- **iOS:** `claude-run.yml` + `test-ios.yml` + `testflight.yml` + `scripts/xcode-test.sh` + `scripts/testflight-upload.sh` + `ios-config.sh` + the routine docs. No generator, no manifest workflow.
 - **repo-only:** the routine docs + `claude-run.yml` + `claude-triage.yml` only.
 
 The two generator files are **identical and parameterized**. They read `MANIFEST_LANG` (`web` default, `csharp`, or `sql`), `MANIFEST_OUT_DIR` (default `dist`; `.` for the root-served shapes), `MANIFEST_SRC_ROOT` (an optional subfolder to scope the .cs/.sql walk), and `MANIFEST_DETERMINISTIC` (`true` for the root-committed shapes, so the manifest only changes when the parsed shape changes). The workflows set these; you don't normally set them by hand. `.js` vs `.cjs` is only about your `package.json`'s module type — the content is the same.
