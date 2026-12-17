@@ -1,0 +1,1268 @@
+diff --git a/.github/workflows/claude-run.yml b/.github/workflows/claude-run.yml
+index dcde51f..cdc50eb 100644
+--- a/.github/workflows/claude-run.yml
++++ b/.github/workflows/claude-run.yml
+@@ -36,7 +36,10 @@ concurrency:
+   cancel-in-progress: false
+ jobs:
+   run:
+-    runs-on: ubuntu-latest
++    # The repository variable CI_RUNNER picks the runner. Onboarding sets it on a
++    # shape that cannot build on Linux (ios needs a Mac with Xcode); every other
++    # repo has no such variable and runs on ubuntu-latest.
++    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+     timeout-minutes: 60
+     steps:
+       - uses: actions/checkout@v4
+diff --git a/.github/workflows/onboard.yml b/.github/workflows/onboard.yml
+index 79bd7df..95185ad 100644
+--- a/.github/workflows/onboard.yml
++++ b/.github/workflows/onboard.yml
+@@ -26,6 +26,14 @@ run-name: Onboard ${{ inputs.target_repo }}${{ inputs.refresh != 'none' && forma
+ #                               post-merge refactor scan step can reach it. Optional.
+ #   TODO_INJECTOR_SECRET        Worker shared secret, propagated with the URL. Optional:
+ #                               the scan step skips cleanly when either is absent.
++#   ASC_KEY_ID, ASC_ISSUER_ID,  App Store Connect API key, propagated to ios targets only
++#   ASC_KEY_P8                  so testflight.yml can sign and upload. Optional: the
++#                               target's upload passes without uploading until all three
++#                               are set. ASC_TEAM_ID (the Apple team id) is optional too.
++#
++# An ios target also gets the repository VARIABLE CI_RUNNER, which needs
++# ONBOARD_PAT to carry "Variables: read and write"; without it onboard.sh
++# prints the one manual step instead.
+ 
+ on:
+   workflow_dispatch:
+@@ -39,7 +47,7 @@ on:
+         required: false
+         type: choice
+         default: auto
+-        options: [auto, build, served, console, desktop, maui, sql, repo]
++        options: [auto, build, served, console, desktop, maui, ios, sql, repo]
+       nickname:
+         description: "Inject-target label (blank = repo name)"
+         required: false
+@@ -152,6 +160,13 @@ jobs:
+           # Propagated to maui targets only (onboard.sh gates on shape) for the
+           # test.yml live preview upload. Absent here = skipped, nothing breaks.
+           APPETIZE_API_TOKEN: ${{ secrets.APPETIZE_API_TOKEN }}
++          # Propagated to ios targets only (onboard.sh gates on shape) so
++          # testflight.yml can sign and upload. Absent here = skipped, and the
++          # target's upload passes without uploading. Nothing breaks.
++          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
++          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
++          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
++          ASC_TEAM_ID: ${{ secrets.ASC_TEAM_ID }}
+         run: |
+           chmod +x onboard.sh
+           ./onboard.sh target-repo
+diff --git a/.github/workflows/test-ios.yml b/.github/workflows/test-ios.yml
+new file mode 100644
+index 0000000..9e3faa5
+--- /dev/null
++++ b/.github/workflows/test-ios.yml
+@@ -0,0 +1,50 @@
++name: Test
++# Builds the app and runs its tests on an iPhone simulator.
++#
++# When it runs:
++# - on a push to main that changes something other than documentation. This is
++#   the independent check that main itself builds and passes after a merge. It
++#   gates nothing: the merge has already happened.
++# - on a pull request that changes something other than documentation, unless
++#   the branch is a Claude run's (claude/...). A Claude run already ran
++#   scripts/xcode-test.sh on that branch before it opened and merged the PR,
++#   and the push to main that follows is tested here.
++# - once a day on main, to catch a runner or Xcode change that breaks the build.
++# - by hand, from the Actions tab.
++#
++# The runner is the repository variable CI_RUNNER, which onboarding sets; it
++# has to be a macOS runner with Xcode. Without the variable it falls back to
++# the label below.
++on:
++  push:
++    branches: [main]
++    paths-ignore:
++      - '**.md'
++      - 'docs/**'
++  pull_request:
++    paths-ignore:
++      - '**.md'
++      - 'docs/**'
++  schedule:
++    - cron: '17 11 * * *'
++  workflow_dispatch:
++permissions:
++  contents: read
++concurrency:
++  # A new push to the same pull request, or a newer merge to main, replaces
++  # the run already going.
++  group: test-${{ github.ref }}
++  cancel-in-progress: true
++jobs:
++  test:
++    # Never in the template repo itself, which holds this file but no app. A
++    # copy in an onboarded repo is unaffected by the first clause.
++    if: >-
++      github.repository != 'rsterenchak/claude-routine-template' &&
++      (github.event_name != 'pull_request' || !startsWith(github.head_ref, 'claude/'))
++    runs-on: ${{ vars.CI_RUNNER || 'xcode-27' }}
++    timeout-minutes: 30
++    steps:
++      - uses: actions/checkout@v4
++      - name: Build and run the tests
++        run: bash ./scripts/xcode-test.sh
+diff --git a/.github/workflows/testflight.yml b/.github/workflows/testflight.yml
+new file mode 100644
+index 0000000..8e00339
+--- /dev/null
++++ b/.github/workflows/testflight.yml
+@@ -0,0 +1,84 @@
++name: TestFlight
++# Builds the app for iPhone, signs it and uploads it to TestFlight, so a new
++# build reaches a tester's phone without a Mac.
++#
++# When it runs:
++# - after the Test workflow passes on a push to main. A merge that changes only
++#   documentation starts no test, so it uploads nothing.
++# - on the first of each month, because a TestFlight build stops opening 90
++#   days after it was uploaded.
++# - by hand, from the Actions tab. Tick "skip_upload" there to build, sign and
++#   check without uploading, which is the way to try the signing on a new repo.
++#
++# It needs the repository secrets ASC_KEY_ID, ASC_ISSUER_ID and ASC_KEY_P8 (an
++# App Store Connect API key). Until all three are set the job stops early and
++# passes, so a new repo is not red before its key is added. ASC_TEAM_ID is
++# optional; see scripts/testflight-upload.sh.
++#
++# The runner is the repository variable CI_RUNNER, which onboarding sets; it
++# has to be a macOS runner with Xcode. Without the variable it falls back to
++# the label below.
++on:
++  workflow_run:
++    workflows: [Test]
++    types: [completed]
++    branches: [main]
++  schedule:
++    - cron: '41 9 1 * *'
++  workflow_dispatch:
++    inputs:
++      skip_upload:
++        description: "Build, sign and check, but upload nothing"
++        required: false
++        type: boolean
++        default: false
++permissions:
++  contents: read
++concurrency:
++  # One upload at a time, in order. A later one waits; it is not cancelled.
++  group: testflight
++  cancel-in-progress: false
++jobs:
++  upload:
++    # After a test run, upload only when that run passed and was for a push.
++    # The daily scheduled test and pull request tests upload nothing. Never in
++    # the template repo itself, which holds this file but no app.
++    if: >-
++      github.repository != 'rsterenchak/claude-routine-template' &&
++      (github.event_name != 'workflow_run' ||
++       (github.event.workflow_run.conclusion == 'success' &&
++        github.event.workflow_run.event == 'push'))
++    runs-on: ${{ vars.CI_RUNNER || 'xcode-27' }}
++    timeout-minutes: 45
++    steps:
++      - name: Check that the App Store Connect key is set
++        id: key
++        env:
++          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
++          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
++          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
++        run: |
++          if [ -n "$ASC_KEY_ID" ] && [ -n "$ASC_ISSUER_ID" ] && [ -n "$ASC_KEY_P8" ]; then
++            echo "present=true" >> "$GITHUB_OUTPUT"
++          else
++            echo "present=false" >> "$GITHUB_OUTPUT"
++            echo "Nothing uploaded: the secrets ASC_KEY_ID, ASC_ISSUER_ID and ASC_KEY_P8 are not all set on this repository." | tee -a "$GITHUB_STEP_SUMMARY"
++          fi
++      - uses: actions/checkout@v4
++        if: steps.key.outputs.present == 'true'
++        with:
++          # The commit the test run passed on, not whatever main is by now.
++          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
++      - name: Archive, sign and upload
++        if: steps.key.outputs.present == 'true'
++        env:
++          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
++          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
++          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
++          ASC_TEAM_ID: ${{ secrets.ASC_TEAM_ID }}
++          BUILD_NUMBER: ${{ github.run_number }}
++          SKIP_UPLOAD: ${{ inputs.skip_upload && '1' || '' }}
++        run: bash ./scripts/testflight-upload.sh
++      - name: Remove the key from the runner
++        if: always()
++        run: rm -rf "$HOME/.appstoreconnect"
+diff --git a/README.md b/README.md
+index 551c448..25435ef 100644
+--- a/README.md
++++ b/README.md
+@@ -41,6 +41,15 @@ A C# project has a `.csproj`/`.sln` and no `package.json`. It doesn't deploy a s
+ 
+ All three: manifest via `manifest-dotnet.yml` → `manifest.yml` (csharp mode), served from `main`/root. Lens: Code + Types. Deploy: none.
+ 
++### iOS shape
++
++**Ios** — a native iPhone app in an Xcode project (an `*.xcodeproj`, no `package.json`, no `.csproj`). It builds and tests on a macOS runner and uploads to TestFlight. It publishes no manifest.
++- Test: `test-ios.yml` → `test.yml`, which runs `scripts/xcode-test.sh` on the runner named by the `CI_RUNNER` repository variable
++- Deploy: `testflight.yml` runs `scripts/testflight-upload.sh` after the Test workflow passes on `main`, monthly, and by hand
++- App-specific values: `scripts/ios-config.sh` (stored in this repo as `ios-config.sh`), written once and never refreshed
++- Secrets: `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8`; the upload passes without uploading until they are set
++- Manifest / lens: none
++
+ ### SQL shape
+ 
+ **Sql** — a `.sql` schema/migrations repo (no `package.json`, no `.csproj`). Like the .NET shapes it doesn't build, test, or deploy, but it **does** publish a source manifest (sql mode) — a recursive `.sql` walk that extracts each `CREATE TABLE` and its columns/constraints — served from `main`/root, so the Structure tab gets a Code lens **and** a SQL lens (table → column outline, with foreign keys shown inline).
+@@ -84,6 +93,8 @@ You pick the shape during onboarding. `onboard.sh` detects it — the web shapes
+ │       ├── test-dotnet.yml         # CONSOLE shape: dotnet build + test on ubuntu (→ test.yml)
+ │       ├── test-dotnet-windows.yml # DESKTOP shape: dotnet build + test on windows-latest (→ test.yml)
+ │       ├── test-maui.yml           # MAUI shape: dotnet MAUI Android build on ubuntu (→ test.yml)
++│       ├── test-ios.yml            # IOS shape: Xcode build + test on a macOS runner (→ test.yml)
++│       ├── testflight.yml          # IOS shape: sign and upload to TestFlight
+ │       ├── deploy.yml              # BUILD-PIPELINE: build + manifest to dist/ + publish to gh-pages
+ │       ├── manifest.yml            # SERVED-FROM-SOURCE: regenerate + commit web manifest to root
+ │       ├── manifest-dotnet.yml     # .NET shapes: publish csharp-mode manifest to root (→ manifest.yml)
+@@ -99,6 +110,7 @@ Which files a shape uses:
+ - **Web:** the npm `test.yml`, one generator variant, and one of `deploy.yml` / `manifest.yml`.
+ - **.NET (console/desktop/maui):** `claude-run.yml` + one dotnet test workflow (from `test-dotnet.yml` / `test-dotnet-windows.yml` / `test-maui.yml`) + the generator + `manifest-dotnet.yml` + the routine docs. No web workflows, no `.cjs` (a .NET repo has no `package.json`, so no ESM ambiguity — it keeps the `.js`).
+ - **SQL:** `claude-run.yml` + the generator + `manifest-sql.yml` + the routine docs. No test workflow (nothing to test in a schema repo), no web workflows, no `.cjs`.
++- **iOS:** `claude-run.yml` + `test-ios.yml` + `testflight.yml` + `scripts/xcode-test.sh` + `scripts/testflight-upload.sh` + `ios-config.sh` + the routine docs. No generator, no manifest workflow.
+ - **repo-only:** the routine docs + `claude-run.yml` + `claude-triage.yml` only.
+ 
+ The two generator files are **identical and parameterized**. They read `MANIFEST_LANG` (`web` default, `csharp`, or `sql`), `MANIFEST_OUT_DIR` (default `dist`; `.` for the root-served shapes), `MANIFEST_SRC_ROOT` (an optional subfolder to scope the .cs/.sql walk), and `MANIFEST_DETERMINISTIC` (`true` for the root-committed shapes, so the manifest only changes when the parsed shape changes). The workflows set these; you don't normally set them by hand. `.js` vs `.cjs` is only about your `package.json`'s module type — the content is the same.
+diff --git a/SHAPES.md b/SHAPES.md
+index b75aa5b..2058651 100644
+--- a/SHAPES.md
++++ b/SHAPES.md
+@@ -381,6 +381,84 @@ No Capture card — there is no runnable head.
+ 
+ ---
+ 
++## ios
++
++Native iPhone app in an Xcode project. Swift, SwiftUI, SpriteKit, WidgetKit.
++
++**No template** — an Xcode project carries a bundle id and a team that belong to
++one app and one account. Create the project in Xcode on a Mac, then onboard.
++
++This is the least-proven shape. The scripts are the ones `Anchor_Habits` ships
++with, with that app's names taken out, and no second app has uploaded through
++them yet.
++
++**1 · Clone the repo on the Mac** — create it on GitHub first, empty, with a README so `main` exists
++
++```bash
++git clone https://github.com/OWNER/REPO.git && cd REPO
++```
++
++**2 · Create the app in Xcode**: File > New > Project > iOS > App, saved into the
++clone. Tick "Include Tests" and pick your team. Xcode writes
++`MyApp/MyApp.xcodeproj`; leave it one folder down. Then share the scheme
++(Product > Scheme > Manage Schemes, tick Shared), or it is not in the repo and CI
++cannot see it.
++
++**3 · Commit and push**, then Check from the app.
++
++```bash
++git add -A && git commit -m "Add the Xcode project" && git push
++```
++
++**Onboarding adds:** `test.yml` (build and test on a macOS runner),
++`testflight.yml`, `scripts/xcode-test.sh`, `scripts/testflight-upload.sh`,
++`scripts/ios-config.sh`. No manifest and no Pages.
++
++**Gotchas**
++- **It needs a Mac runner.** Xcode does not exist on Linux. `claude-run.yml`,
++  `test.yml` and `testflight.yml` take their runner from the repository variable
++  `CI_RUNNER`, which onboarding sets to `xcode-27`. The repo has to be allowed to
++  use that runner. Setting the variable needs `ONBOARD_PAT` to carry
++  "Variables: read and write"; without it onboarding prints the manual step, and
++  until the variable exists every Claude run fails at its test step.
++- **Detection needs the `.xcodeproj`, and no `package.json` or .NET project.** A
++  new repo with only a README resolves to `repo-only`. Push the Xcode project
++  first, or pick `ios` at the shape prompt. A React Native or MAUI repo keeps its
++  own shape even though it has an `ios/` folder.
++- **Share the scheme.** An unshared scheme lives in your user data, not in the
++  repo. Preflight warns when the project has none.
++- **Have a test target, or say so.** `xcodebuild test` fails on a scheme with no
++  tests. Until there is one, set `IOS_SKIP_TESTS=1` in `scripts/ios-config.sh`,
++  and know that nothing then checks a change before it merges.
++- **TestFlight needs three secrets**: `ASC_KEY_ID`, `ASC_ISSUER_ID` and
++  `ASC_KEY_P8`, an App Store Connect API key. One key works for every app on the
++  account. One-tap onboarding copies them from this repo's secrets; a laptop run
++  asks for the ids and the path to the `.p8` file. Until all three are set,
++  `testflight.yml` passes without uploading.
++- **Create the app record in App Store Connect before the first upload**, with
++  the same bundle id as the Xcode project. The key can make certificates and
++  profiles; it does not make the app.
++- **Try the signing before the first real upload.** Actions > TestFlight > Run
++  workflow > `skip_upload` builds, signs and checks, and uploads nothing.
++- **App-specific values go in `scripts/ios-config.sh`.** The two scripts are
++  managed copies and a refresh overwrites them; the config file is written once
++  and never touched again. With it empty the scripts use the one project in the
++  repo, the scheme named after it, the bundle ids in the built app and each
++  target's `CODE_SIGN_ENTITLEMENTS`.
++- **Entitlements are read by target name.** The upload script looks up each
++  bundle's entitlements file under the target named like the product
++  (`MyApp.app` > target `MyApp`). A target whose product has a different name
++  needs its file named in `scripts/ios-config.sh`, or it ships without them.
++  Set `IOS_REQUIRED_ENTITLEMENT` to an App Group id and the upload stops when a
++  bundle lacks it.
++- **A TestFlight build stops opening 90 days after upload.** `testflight.yml`
++  runs on the first of each month for that reason.
++- **No Structure tab.** The manifest generator reads no Swift, so nothing is
++  published and the file picker stays in free-text mode, as on `repo-only`. Fill
++  in "Key files" in `CLAUDE.md`.
++
++---
++
+ ## sql
+ 
+ Schema and migrations, no application code. Advanced Data Management.
+diff --git a/ios-config.sh b/ios-config.sh
+new file mode 100644
+index 0000000..7123aba
+--- /dev/null
++++ b/ios-config.sh
+@@ -0,0 +1,44 @@
++# scripts/ios-config.sh — what the iOS scripts need to know about THIS app.
++#
++# scripts/xcode-test.sh and scripts/testflight-upload.sh both read this file.
++# It is yours to edit: onboarding writes it once and never overwrites it.
++# Those two scripts are managed copies of the template's, so app-specific
++# values belong here, not in them.
++#
++# Every value is optional. Leave one empty and the scripts work it out from
++# the Xcode project.
++
++# The Xcode project, relative to the repo root, e.g. "MyApp/MyApp.xcodeproj".
++# Empty = the one *.xcodeproj found within three folders of the root.
++IOS_PROJECT=""
++
++# The app's scheme. Empty = the scheme named after the project.
++# The scheme must be shared (Xcode: Product > Scheme > Manage Schemes > Shared),
++# or it is not in the repo and CI cannot see it.
++IOS_SCHEME=""
++
++# Other schemes to build before the tests run, space separated. A widget or
++# other extension with its own scheme goes here.
++IOS_EXTRA_SCHEMES=""
++
++# Set to 1 to build without running tests. Use it only until the project has
++# a test target: with it set, nothing checks a change before it merges.
++IOS_SKIP_TESTS=""
++
++# Apple developer team id, e.g. "AB12CD34EF".
++# Empty = the ASC_TEAM_ID secret, else the team set in the Xcode project.
++IOS_TEAM_ID=""
++
++# The app's entitlements file, relative to the repo root.
++# Empty = the target's CODE_SIGN_ENTITLEMENTS build setting, or none.
++IOS_APP_ENTITLEMENTS=""
++
++# Entitlements files for app extensions, one per line as
++#   <Name>.appex=<file relative to the repo root>
++# Empty = each extension target's CODE_SIGN_ENTITLEMENTS build setting.
++IOS_EXTENSION_ENTITLEMENTS=""
++
++# A value every signed bundle must carry in its entitlements, e.g. an App
++# Group id. The upload stops if the app or an extension lacks it.
++# Empty = no such check.
++IOS_REQUIRED_ENTITLEMENT=""
+diff --git a/offboard.sh b/offboard.sh
+index 1489fc3..4936d5a 100644
+--- a/offboard.sh
++++ b/offboard.sh
+@@ -87,12 +87,15 @@ CHROME=(
+   ".github/workflows/claude-scan.yml|.github/workflows/claude-scan.yml"
+   ".github/workflows/claude-complexity-scan.yml|.github/workflows/claude-complexity-scan.yml"
+   ".github/workflows/run-capture.yml|.github/workflows/run-capture.yml"
+-  ".github/workflows/test.yml|.github/workflows/test.yml,.github/workflows/test-dotnet.yml,.github/workflows/test-dotnet-windows.yml,.github/workflows/test-maui.yml"
++  ".github/workflows/test.yml|.github/workflows/test.yml,.github/workflows/test-dotnet.yml,.github/workflows/test-dotnet-windows.yml,.github/workflows/test-maui.yml,.github/workflows/test-ios.yml"
++  ".github/workflows/testflight.yml|.github/workflows/testflight.yml"
+   ".github/workflows/deploy.yml|.github/workflows/deploy.yml"
+   ".github/workflows/manifest.yml|.github/workflows/manifest.yml,.github/workflows/manifest-dotnet.yml,.github/workflows/manifest-sql.yml,.github/workflows/manifest-doc.yml"
+   "scripts/gen-src-manifest.js|scripts/gen-src-manifest.js"
+   "scripts/gen-src-manifest.cjs|scripts/gen-src-manifest.cjs"
+   "scripts/render-check.mjs|scripts/render-check.mjs"
++  "scripts/xcode-test.sh|scripts/xcode-test.sh"
++  "scripts/testflight-upload.sh|scripts/testflight-upload.sh"
+   "docs/mockups/README.md|mockups-README.md"
+ )
+ # GENERATED: written by a managed workflow, not by onboard.sh, so there is no
+@@ -112,6 +115,7 @@ AUTHORED=(
+   "assignment.md"
+   "project.md"
+   "TODO.md"
++  "scripts/ios-config.sh"
+ )
+ # Repo secrets onboard.sh sets.
+ SECRETS=(
+@@ -121,6 +125,10 @@ SECRETS=(
+   TODO_INJECTOR_URL
+   TODO_INJECTOR_SECRET
+   APPETIZE_API_TOKEN
++  ASC_KEY_ID
++  ASC_ISSUER_ID
++  ASC_KEY_P8
++  ASC_TEAM_ID
+ )
+ # ─────────────────────────────────────────────────────────────────
+ # Arguments
+@@ -464,6 +472,11 @@ if true; then
+       else echo "  ${c_red}FAILED${c_rst} secret $s: $out"; sec_fail=true; fi
+     done
+     [ "$sec_fail" = "false" ] && SECRETS_DONE=true
++    # The one repository variable onboard.sh sets (ios shape only). Absent on
++    # every other repo, which is the desired end state, so a failure is quiet.
++    if gh variable delete CI_RUNNER --repo "$REPO_FOR_GH" >/dev/null 2>&1; then
++      echo "  ${c_grn}deleted${c_rst} variable CI_RUNNER"
++    fi
+   fi
+   if [ -n "${SUPABASE_URL:-}" ] && [ -n "${SUPABASE_SERVICE_ROLE_KEY:-}" ] && [ -n "${ONBOARD_USER_ID:-}" ] && [ -n "$REPO_FOR_GH" ]; then
+     reg_base="${SUPABASE_URL%/}"
+diff --git a/onboard.sh b/onboard.sh
+index 9876360..8e722ba 100755
+--- a/onboard.sh
++++ b/onboard.sh
+@@ -91,6 +91,11 @@ NODE_FILES=(
+ #     maui-android workload). No web deploy, no manifest. Fetched from the
+ #     template as test-maui.yml -> test.yml. Detected BEFORE desktop, since a
+ #     MAUI multi-target usually lists net*-windows too.
++#   ios (native iPhone app, Xcode project): build + test on a macOS runner via
++#     scripts/xcode-test.sh, and a TestFlight upload after tests pass on main.
++#     Fetched as test-ios.yml -> test.yml plus testflight.yml and two scripts.
++#     Detected by an *.xcodeproj in a repo with no package.json and no .NET
++#     project, so a React Native or MAUI repo's ios/ folder does not match.
+ #   sql (.sql schema/migrations repo): no build, no test. Publishes a source
+ #     manifest in sql mode (CREATE TABLE -> column outline) served from main
+ #     root, like the .NET manifest path. Gets manifest-sql.yml -> manifest.yml
+@@ -106,6 +111,19 @@ CONSOLE_FILES=( ".github/workflows/test-dotnet.yml>.github/workflows/test.yml" )
+ CAPTURE_FILES=( ".github/workflows/run-capture.yml" )
+ DESKTOP_FILES=( ".github/workflows/test-dotnet-windows.yml>.github/workflows/test.yml" )
+ MAUI_FILES=( ".github/workflows/test-maui.yml>.github/workflows/test.yml" )
++# ios (a native iPhone app in an Xcode project): builds and tests on a macOS
++# runner and uploads to TestFlight. No web deploy, no manifest. The two scripts
++# are managed copies (refreshed like the generators); scripts/ios-config.sh is
++# the one authored file that holds the app's own values, written once and never
++# overwritten. The template stores it at the root as ios-config.sh, so it is
++# never mistaken for a script the template repo itself runs.
++IOS_FILES=(
++  ".github/workflows/test-ios.yml>.github/workflows/test.yml"
++  ".github/workflows/testflight.yml"
++  "scripts/xcode-test.sh"
++  "scripts/testflight-upload.sh"
++  "ios-config.sh>scripts/ios-config.sh"
++)
+ # .NET manifest publishing — the (CommonJS) scanner + a publish workflow that
+ # runs it in csharp mode, commits src-manifest.json to main and publishes the
+ # generated files alone to gh-pages, which is what Pages serves, so the
+@@ -521,10 +539,46 @@ if find "$TARGET" -maxdepth 2 \( -name '*.csproj' -o -name '*.sln' -o -name '*.s
+     IS_DESKTOP="true"
+   fi
+ fi
++# ── iOS / Xcode detection ──
++# A native iPhone app: an *.xcodeproj (a directory) within three levels, in a
++# repo that is neither Node nor .NET. Both of those also carry an Xcode project
++# when they target iOS (React Native's ios/, a MAUI head), and they keep their
++# own shape, so they are excluded here rather than ordered around.
++IS_IOS="false"
++IOS_PROJ=""
++if [ "$IS_DOTNET" != "true" ] && [ -z "$PKG" ]; then
++  IOS_PROJ="$(find "$TARGET" -maxdepth 3 -name '*.xcodeproj' -not -path '*/.git/*' -not -path '*/Pods/*' -not -path '*/node_modules/*' 2>/dev/null | sort | head -1)"
++  [ -n "$IOS_PROJ" ] && IS_IOS="true"
++fi
++# The values an ios repo reports, whether the shape was detected or picked by
++# hand. Called again after the shape prompt, because an override to ios on a
++# repo with no Xcode project yet has detected nothing.
++ios_values() {
++  TEST_CMD="bash ./scripts/xcode-test.sh"
++  BUILD_CMD="bash ./scripts/xcode-test.sh build"
++  MANIFEST_VARIANT="(none — ios project)"
++  WORKING_DIR="."
++  SRC_PREFIX=""
++  IOS_TEST_DIR=""
++  if [ -n "$IOS_PROJ" ]; then
++    # Source lives beside the .xcodeproj: MyApp/MyApp.xcodeproj -> MyApp/.
++    local projdir; projdir="$(dirname "${IOS_PROJ#$TARGET/}")"
++    [ "$projdir" != "." ] && SRC_PREFIX="$projdir/"
++    # The unit test folder, by Xcode's naming (MyAppTests, not MyAppUITests).
++    local t; t="$(find "$(dirname "$IOS_PROJ")" -maxdepth 1 -type d -name '*Tests' -not -name '*UITests' 2>/dev/null | sort | head -1)"
++    [ -n "$t" ] && IOS_TEST_DIR="${t#$TARGET/}/"
++  fi
++  return 0
++}
+ IS_ESM="false"
+ TEST_CMD="(not detected — fill in manually)"
+ BUILD_CMD="(not detected — fill in manually)"
+-if [ "$IS_DOTNET" = "true" ]; then
++if [ "$IS_IOS" = "true" ]; then
++  SHAPE="ios"
++  SHAPE_REASON="Xcode project ($(basename "$IOS_PROJ")) — builds and tests on a macOS runner, uploads to TestFlight"
++  WD_ABS="$TARGET"
++  ios_values
++elif [ "$IS_DOTNET" = "true" ]; then
+   # .NET project — fixed dotnet commands. console builds cross-platform on
+   # ubuntu; desktop (WinForms/WPF) needs windows-latest. Shapes differ only in
+   # which test workflow is fetched.
+@@ -572,7 +626,7 @@ else
+   info "No package.json found — this may not be a Node project, or the layout is unusual."
+   info "WORKING_DIR defaults to '.'; you'll fill in commands manually."
+ fi
+-if [ "$IS_DOTNET" != "true" ]; then
++if [ "$IS_DOTNET" != "true" ] && [ "$IS_IOS" != "true" ]; then
+   # Source directory detection — look for a src/ relative to the working dir.
+   SRC_PREFIX="(not detected — fill in manually, e.g. src/)"
+   WD_ABS="$TARGET"
+@@ -670,6 +724,10 @@ echo "  working dir:      $WORKING_DIR"
+ if [ "$SHAPE" = "console" ] || [ "$SHAPE" = "desktop" ] || [ "$SHAPE" = "maui" ]; then
+   echo "  language:         C# / .NET"
+   echo "  manifest variant: gen-src-manifest.js (csharp mode — published to Pages)"
++elif [ "$SHAPE" = "ios" ]; then
++  ios_disp="none found yet"; [ -n "$IOS_PROJ" ] && ios_disp="${IOS_PROJ#$TARGET/}"
++  echo "  language:         Swift (Xcode project: $ios_disp)"
++  echo "  manifest variant: none (ios — no manifest publishing)"
+ elif [ "$SHAPE" = "sql" ]; then
+   echo "  type:             SQL (schema/migrations repo — no build, test, or deploy)"
+   echo "  manifest variant: gen-src-manifest.js (sql mode — published to Pages)"
+@@ -690,13 +748,14 @@ echo "  ${c_dim}served-from-source -> manifest.yml (regenerate + commit manifest
+ echo "  ${c_dim}console          -> dotnet test (ubuntu) + publish src-manifest.json to Pages${c_rst}"
+ echo "  ${c_dim}desktop          -> dotnet test (windows-latest, WinForms/WPF) + manifest to Pages${c_rst}"
+ echo "  ${c_dim}maui             -> dotnet MAUI Android build (ubuntu) + manifest to Pages${c_rst}"
++echo "  ${c_dim}ios              -> Xcode build + test (macOS runner) + TestFlight upload, no manifest${c_rst}"
+ echo "  ${c_dim}sql              -> .sql schema/migrations: publish table-outline manifest to Pages${c_rst}"
+ echo "  ${c_dim}repo-only        -> backlog/storage repo: routine + TODO only, no test/deploy/manifest${c_rst}"
+ echo
+ if [ "$SHAPE" = "console" ] || [ "$SHAPE" = "desktop" ] || [ "$SHAPE" = "maui" ]; then
+-  ni_read shape_confirm "Detected a C#/.NET $SHAPE project. Correct? [Y/n, or 'build'/'served'/'console'/'desktop'/'maui'/'sql'/'repo' to override] " "${ONBOARD_SHAPE:-y}"
++  ni_read shape_confirm "Detected a C#/.NET $SHAPE project. Correct? [Y/n, or 'build'/'served'/'console'/'desktop'/'maui'/'ios'/'sql'/'repo' to override] " "${ONBOARD_SHAPE:-y}"
+ else
+-  ni_read shape_confirm "Is the deploy shape correct? [Y/n, or type 'build'/'served'/'console'/'desktop'/'maui'/'sql'/'repo' to override] " "${ONBOARD_SHAPE:-y}"
++  ni_read shape_confirm "Is the deploy shape correct? [Y/n, or type 'build'/'served'/'console'/'desktop'/'maui'/'ios'/'sql'/'repo' to override] " "${ONBOARD_SHAPE:-y}"
+ fi
+ case "$shape_confirm" in
+   ""|[yY]|[yY][eE][sS]) ;;
+@@ -705,10 +764,11 @@ case "$shape_confirm" in
+   console*|[cC]) SHAPE="console"; echo "  -> overridden to console" ;;
+   desktop*|[dD]) SHAPE="desktop"; echo "  -> overridden to desktop" ;;
+   maui*|[mM]) SHAPE="maui"; echo "  -> overridden to maui" ;;
++  ios*|[iI]) SHAPE="ios"; echo "  -> overridden to ios" ;;
+   [sS][qQ][lL]*) SHAPE="sql"; echo "  -> overridden to sql" ;;
+   repo*|none*|[rR]) SHAPE="repo-only"; echo "  -> overridden to repo-only" ;;
+   [nN]|[nN][oO])
+-    echo "Which shape? Type 'build', 'served', 'console', 'desktop', 'maui', 'sql', or 'repo':"
++    echo "Which shape? Type 'build', 'served', 'console', 'desktop', 'maui', 'ios', 'sql', or 'repo':"
+     ni_read shape_pick "" "${ONBOARD_SHAPE:-repo}"
+     case "$shape_pick" in
+       build*) SHAPE="build-pipeline" ;;
+@@ -716,14 +776,22 @@ case "$shape_confirm" in
+       console*|[cC]) SHAPE="console" ;;
+       desktop*|[dD]) SHAPE="desktop" ;;
+       maui*|[mM]) SHAPE="maui" ;;
++      ios*|[iI]) SHAPE="ios" ;;
+       [sS][qQ][lL]*) SHAPE="sql" ;;
+       repo*|none*|[rR]) SHAPE="repo-only" ;;
+-      *) echo "Unrecognized. Aborting — re-run and pick build, served, console, desktop, maui, sql, or repo."; exit 1 ;;
++      *) echo "Unrecognized. Aborting — re-run and pick build, served, console, desktop, maui, ios, sql, or repo."; exit 1 ;;
+     esac
+     echo "  -> set to $SHAPE"
+     ;;
+   *) echo "Unrecognized response. Aborting."; exit 1 ;;
+ esac
++# ios picked by hand (or confirmed): report the ios command set even when no
++# Xcode project was there to detect, so nothing below reads another shape's
++# leftovers. Idempotent on a detected ios repo.
++if [ "$SHAPE" = "ios" ]; then
++  ios_values
++  [ "$IS_IOS" != "true" ] && SHAPE_REASON="ios picked by hand — no Xcode project detected in this repo"
++fi
+ echo
+ # ─────────────────────────────────────────────────────────────────
+ # 2b. Project purpose — personal vs assignment
+@@ -797,6 +865,9 @@ case "$SHAPE" in
+   maui)
+     TEMPLATE_FILES+=( "${MAUI_FILES[@]}" "${DOTNET_MANIFEST_FILES[@]}" )
+     ;;
++  ios)
++    TEMPLATE_FILES+=( "${IOS_FILES[@]}" )   # no manifest generator reads Swift
++    ;;
+   sql)
+     TEMPLATE_FILES+=( "${SQL_MANIFEST_FILES[@]}" )   # manifest only — nothing to test
+     ;;
+@@ -899,6 +970,8 @@ wf_backfill_pairs() {
+       printf 'INSTALL_COMMAND=dotnet restore\nTEST_COMMAND=dotnet test\nBUILD_COMMAND=dotnet build\n' ;;
+     sql|repo-only)
+       printf 'INSTALL_COMMAND=none\nTEST_COMMAND=none\nBUILD_COMMAND=none\n' ;;
++    ios)
++      printf 'INSTALL_COMMAND=none\nTEST_COMMAND=bash ./scripts/xcode-test.sh\nBUILD_COMMAND=bash ./scripts/xcode-test.sh build\n' ;;
+     *)
+       local t="${TEST_CMD:-npm test}";       [ "${t#\(}" != "$t" ] && t="npm test"
+       local b="${BUILD_CMD:-npm run build}"; [ "${b#\(}" != "$b" ] && b="npm run build"
+@@ -968,7 +1041,7 @@ for f in "${TEMPLATE_FILES[@]}"; do
+             fi
+             rm -f "$rc_tmp"
+           fi ;;
+-        */scripts/gen-src-manifest.*|scripts/gen-src-manifest.*|*/scripts/render-check.mjs|scripts/render-check.mjs)
++        */scripts/gen-src-manifest.*|scripts/gen-src-manifest.*|*/scripts/render-check.mjs|scripts/render-check.mjs|scripts/xcode-test.sh|scripts/testflight-upload.sh)
+           gm_src="${f%%>*}"
+           rc_tmp="$(mktemp)"
+           gm_canon="$(rc_canon_path_any "$SCRIPT_DIR" "$RAW_BASE" "$gm_src" "$rc_tmp")" || gm_canon=""
+@@ -1095,12 +1168,23 @@ if [ -n "$PREFLIGHT" ]; then
+       PF_WARN+=("found ${pf_exe} runnable non-test Exe project(s) — run-capture.yml auto-discovery needs exactly one or the Capture card returns nothing")
+     fi
+   fi
++  if [ "$SHAPE" = "ios" ]; then
++    if [ -z "$IOS_PROJ" ]; then
++      PF_WARN+=("no Xcode project found — create the app in Xcode and commit its .xcodeproj, or test.yml and testflight.yml have nothing to build")
++    elif ! find "$IOS_PROJ/xcshareddata/xcschemes" -name '*.xcscheme' 2>/dev/null | grep -q .; then
++      PF_WARN+=("$(basename "$IOS_PROJ") has no shared scheme — in Xcode tick Shared under Product > Scheme > Manage Schemes and commit it, or CI cannot see the scheme")
++    fi
++    if [ -n "$IOS_PROJ" ] && [ -z "$IOS_TEST_DIR" ]; then
++      PF_WARN+=("no unit test folder found beside the Xcode project — xcodebuild test fails on a scheme with no tests; add a test target, or set IOS_SKIP_TESTS=1 in scripts/ios-config.sh until there is one")
++    fi
++  fi
+   # The per-shape VALUE block runs later in the script, so MANIFEST_VARIANT and
+   # the install command still hold pre-override detection values at this point.
+   # Mirror the final values here rather than reporting stale ones.
+   case "$SHAPE" in
+     console|desktop|maui) pf_install="dotnet restore"; pf_manifest="gen-src-manifest.js" ;;
+     sql)                  pf_install="none";           pf_manifest="gen-src-manifest.js" ;;
++    ios)                  pf_install="none";           pf_manifest="(none)" ;;
+     repo-only)            pf_install="none";           pf_manifest="(none)" ;;
+     *)                    pf_install="npm install";    pf_manifest="$MANIFEST_VARIANT" ;;
+   esac
+@@ -1213,7 +1297,7 @@ for f in "${TEMPLATE_FILES[@]}"; do
+             fi
+             bf_keep "$bf_canon"; rm -f "$bf_tmp"
+           fi ;;
+-        */scripts/gen-src-manifest.*|scripts/gen-src-manifest.*|*/scripts/render-check.mjs|scripts/render-check.mjs)
++        */scripts/gen-src-manifest.*|scripts/gen-src-manifest.*|*/scripts/render-check.mjs|scripts/render-check.mjs|scripts/xcode-test.sh|scripts/testflight-upload.sh)
+           # Verbatim, no placeholders; dest may be WORKING_DIR-prefixed (see
+           # dest_path_for) while history is walked at the plain SRC path.
+           bf_tmp="$(mktemp)"
+@@ -1363,6 +1447,7 @@ PROJECT_DESCRIPTION="${IN_DESC:-(fill in a one-line description)}"
+ # as the repo's stack.
+ case "$SHAPE" in
+   maui)      STACK_DEFAULT="C# / .NET MAUI (Android head)" ;;
++  ios)       STACK_DEFAULT="Swift, built with Xcode for iPhone" ;;
+   desktop)   STACK_DEFAULT="C# / .NET desktop (WinForms/WPF)" ;;
+   console)   STACK_DEFAULT="C# / .NET console" ;;
+   sql)       STACK_DEFAULT="SQL" ;;
+@@ -1416,6 +1501,17 @@ elif [ "$SHAPE" = "sql" ]; then
+   DEPLOY_TARGET_VAL="GitHub Pages (source manifest only — no app deploy)"
+   SRC_DIR_VAL=""
+   MANIFEST_SRC_ROOT_VAL="${SRC_PREFIX%/}"
++elif [ "$SHAPE" = "ios" ]; then
++  # Native iPhone app. One script builds and tests (it needs a Mac with Xcode,
++  # which is why claude-run.yml takes its runner from the CI_RUNNER variable),
++  # and testflight.yml is the deploy. No manifest: the generator reads no Swift.
++  TEST_CMD_VAL="bash ./scripts/xcode-test.sh"
++  BUILD_CMD_VAL="bash ./scripts/xcode-test.sh build"
++  INSTALL_CMD_VAL="none"
++  BUILD_DIR_VAL="n/a"
++  DEPLOY_TARGET_VAL="TestFlight (testflight.yml uploads a build after the Test workflow passes on main)"
++  SRC_DIR_VAL="$SRC_PREFIX"
++  [ -n "${IOS_TEST_DIR:-}" ] && TEST_DIR_VAL="$IOS_TEST_DIR"
+ elif [ "$SHAPE" = "repo-only" ]; then
+   # Backlog/storage repo — no build pipeline. These read as "none" in the filled
+   # CLAUDE.md/routine.md, which use the values descriptively (not as forced runs).
+@@ -1493,6 +1589,7 @@ case "$SHAPE" in
+   desktop)            PLACEHOLDER_FILES+=( ".github/workflows/manifest.yml" ) ;;
+   maui)               PLACEHOLDER_FILES+=( ".github/workflows/manifest.yml" ) ;;
+   sql)                PLACEHOLDER_FILES+=( ".github/workflows/manifest.yml" ) ;;
++  ios)                : ;;  # testflight.yml and the scripts carry no placeholders
+   repo-only)          : ;;  # repo-only has no shape-specific workflow
+ esac
+ for pf in "${PLACEHOLDER_FILES[@]}"; do
+@@ -1535,6 +1632,11 @@ GH_SECRET_DONE=false
+ GH_SUPABASE_DONE=false
+ GH_INJECTOR_DONE=false
+ GH_APPETIZE_DONE=false
++GH_ASC_DONE=false
++GH_RUNNER_DONE=false
++# The macOS runner an ios repo builds on. One value, read here and nowhere
++# else; the workflows take it from the CI_RUNNER repository variable.
++IOS_RUNNER_VAL="${ONBOARD_IOS_RUNNER:-xcode-27}"
+ if [ "$USE_GH" = "true" ]; then
+   REPO_FOR_GH="$(cd "$TARGET" && git remote get-url origin 2>/dev/null | sed -E 's#.*[:/]([^/]+/[^/]+?)(\.git)?$#\1#' || echo "")"
+   if [ -z "$REPO_FOR_GH" ] || [ "$REPO_FOR_GH" = "<owner>/<repo>" ]; then
+@@ -1586,8 +1688,8 @@ if [ "$USE_GH" = "true" ]; then
+         # root, like served-from-source) so the Structure tab can fetch it.
+         enable_pages_main_root " (serves src-manifest.json)"
+         ;;
+-      repo-only)
+-        # No Pages for repo-only — no manifest to serve.
++      ios|repo-only)
++        # No Pages for ios or repo-only — no manifest to serve.
+         ;;
+     esac
+     # 3. OAuth secret — optional, prompted separately because it requires the
+@@ -1716,6 +1818,63 @@ if [ "$USE_GH" = "true" ]; then
+           ;;
+       esac
+     fi
++    # 7. ios only: the runner variable and the App Store Connect key.
++    if [ "$SHAPE" = "ios" ]; then
++      echo
++      # claude-run.yml, test.yml and testflight.yml all read CI_RUNNER. Without
++      # it claude-run.yml falls back to ubuntu-latest, where xcodebuild does not
++      # exist, so every run would fail at its test step.
++      if gh variable set CI_RUNNER --repo "$REPO_FOR_GH" --body "$IOS_RUNNER_VAL" >/dev/null 2>&1; then
++        echo "  ${c_grn}set${c_rst}    CI_RUNNER variable: $IOS_RUNNER_VAL (the macOS runner the workflows use)"
++        GH_RUNNER_DONE=true
++      else
++        echo "  ${c_red}FAILED${c_rst} couldn't set the CI_RUNNER variable (the token needs Variables: read and write; or add it manually — see the step below)"
++      fi
++      # One App Store Connect API key signs and uploads every app on the
++      # account, so it is the same three values each time (or carried from the
++      # template's secrets on a CI run). Optional: testflight.yml passes without
++      # uploading until all three are set. The .p8 is several lines, so an
++      # interactive run takes a path to the file rather than a paste.
++      asc_have=n
++      if [ -n "${ASC_KEY_ID:-}" ] && [ -n "${ASC_ISSUER_ID:-}" ] && [ -n "${ASC_KEY_P8:-}" ]; then asc_have=y; fi
++      ni_read asc_confirm "  Add the App Store Connect key secrets (TestFlight uploads) now? [y/N] " "$asc_have"
++      case "$asc_confirm" in
++        [yY]|[yY][eE][sS])
++          ni_read asc_key_id "    ASC_KEY_ID (the key's id): " "${ASC_KEY_ID:-}"
++          ni_read asc_issuer_id "    ASC_ISSUER_ID (the issuer id): " "${ASC_ISSUER_ID:-}"
++          asc_p8="${ASC_KEY_P8:-}"
++          if [ -z "$NONINTERACTIVE" ]; then
++            ni_read asc_p8_path "    Path to the key's AuthKey_....p8 file: " ""
++            asc_p8_path="${asc_p8_path/#\~/$HOME}"
++            asc_p8=""
++            if [ -n "$asc_p8_path" ] && [ -f "$asc_p8_path" ]; then asc_p8="$(cat "$asc_p8_path")"; fi
++          fi
++          if [ -n "$asc_key_id" ] && [ -n "$asc_issuer_id" ] && [ -n "$asc_p8" ]; then
++            asc_ok=true
++            printf '%s' "$asc_key_id" | gh secret set ASC_KEY_ID --repo "$REPO_FOR_GH" >/dev/null 2>&1 || asc_ok=false
++            printf '%s' "$asc_issuer_id" | gh secret set ASC_ISSUER_ID --repo "$REPO_FOR_GH" >/dev/null 2>&1 || asc_ok=false
++            printf '%s\n' "$asc_p8" | gh secret set ASC_KEY_P8 --repo "$REPO_FOR_GH" >/dev/null 2>&1 || asc_ok=false
++            # The team id is not secret, but it rides the same way so a project
++            # with no team picked in Xcode can still be signed. Optional.
++            if [ -n "${ASC_TEAM_ID:-}" ]; then
++              printf '%s' "$ASC_TEAM_ID" | gh secret set ASC_TEAM_ID --repo "$REPO_FOR_GH" >/dev/null 2>&1 || asc_ok=false
++            fi
++            if [ "$asc_ok" = "true" ]; then
++              echo "  ${c_grn}set${c_rst}    ASC_KEY_ID + ASC_ISSUER_ID + ASC_KEY_P8 secrets"
++              GH_ASC_DONE=true
++            else
++              echo "  ${c_red}FAILED${c_rst} couldn't set the App Store Connect secrets (add manually in Settings -> Secrets and variables -> Actions)"
++            fi
++          else
++            echo "  ${c_yel}skip${c_rst}   a value was empty or the .p8 file was not found, skipped"
++          fi
++          unset asc_p8
++          ;;
++        *)
++          echo "  ${c_dim}-> testflight.yml will pass without uploading on this repo (see step below)${c_rst}"
++          ;;
++      esac
++    fi
+     echo
+   fi
+ fi
+@@ -2034,6 +2193,29 @@ if [ "$SHAPE" = "maui" ]; then
+   echo "       APPETIZE_PUBLIC_KEY (Settings -> Secrets and variables -> Actions -> Variables)."
+   echo
+ fi
++# Step 3e-3g: ios only — the runner variable, the App Store Connect key, and
++# the part only Apple's side can do.
++if [ "$SHAPE" = "ios" ]; then
++  if [ "${GH_RUNNER_DONE:-false}" = "true" ]; then
++    echo "  3e. ${c_grn}[DONE via gh CLI ✓]${c_rst} CI_RUNNER variable set to $IOS_RUNNER_VAL."
++  else
++    echo "  3e. ${c_yel}Needed:${c_rst} add the repository VARIABLE CI_RUNNER = $IOS_RUNNER_VAL"
++    echo "       Settings -> Secrets and variables -> Actions -> Variables"
++    echo "       claude-run.yml builds on ubuntu-latest without it, where Xcode does not exist."
++  fi
++  echo "       This repo must be allowed to use that runner, the same way the repos already on it are."
++  if [ "${GH_ASC_DONE:-false}" = "true" ]; then
++    echo "  3f. ${c_grn}[DONE via gh CLI ✓]${c_rst} ASC_KEY_ID + ASC_ISSUER_ID + ASC_KEY_P8 secrets already set."
++  else
++    echo "  3f. ${c_dim}For TestFlight:${c_rst} add the secrets ASC_KEY_ID, ASC_ISSUER_ID and ASC_KEY_P8"
++    echo "       (an App Store Connect API key; the same key works for every app on the account)."
++    echo "       testflight.yml passes without uploading until all three are set."
++  fi
++  echo "  3g. In App Store Connect, create the app record for this app's bundle id before the"
++  echo "       first upload, then add testers in its TestFlight tab. Try the signing first with"
++  echo "       Actions -> TestFlight -> Run workflow -> skip_upload."
++  echo
++fi
+ # Step 4: inject registry — the repo must be a row in Supabase inject_targets for
+ # the Worker allowlist + the app workspace to reach it. Non-interactive (CI) runs
+ # insert it automatically (result shown in the Registry line above); interactive
+diff --git a/scripts/testflight-upload.sh b/scripts/testflight-upload.sh
+new file mode 100644
+index 0000000..0529bfa
+--- /dev/null
++++ b/scripts/testflight-upload.sh
+@@ -0,0 +1,306 @@
++#!/bin/bash
++#
++# Builds the app for iPhone, signs it for the App Store and uploads it to
++# TestFlight. Runs on a macOS CI runner; .github/workflows/testflight.yml
++# calls it. It cannot run on Linux.
++#
++# It needs four values in the environment:
++#   ASC_KEY_ID, ASC_ISSUER_ID   the App Store Connect API key's ids
++#   ASC_KEY_P8                  the contents of the key's .p8 file
++#   BUILD_NUMBER                a number higher than any build uploaded before
++# Optional:
++#   ASC_TEAM_ID                 the Apple team id, when neither
++#                               scripts/ios-config.sh nor the project sets one
++#   SKIP_UPLOAD=1               stop after signing and checking, upload nothing
++#
++# Which app it builds comes from scripts/ios-config.sh. With that file empty
++# it uses the one Xcode project in the repo and the scheme named after it, and
++# reads the bundle ids from the built app and the entitlements files from the
++# project's build settings.
++#
++# How the signing works, and why it is in three steps:
++#
++# 1. The archive is built unsigned. Automatic signing at archive time wants a
++#    development certificate, and on a fresh runner Xcode would create a new
++#    one on every run until the account's limit is reached.
++# 2. An unsigned build carries no entitlements, and an app that needs one at
++#    launch (an App Group, for example) crashes without it. So each app
++#    extension and then the app are signed ad hoc with their entitlements
++#    files, plus the app identifier and team that Xcode would have added.
++# 3. The export signs for real. With the API key and -allowProvisioningUpdates,
++#    Xcode uses Apple's cloud-managed distribution certificate and creates the
++#    App Store profiles, keeping the entitlements from step 2.
++#
++# Do not give the archive step the API key or -allowProvisioningUpdates: that
++# is what makes Xcode create a development certificate on every run.
++#
++# Before uploading, the script checks that the app and every extension carry a
++# distribution signature, and IOS_REQUIRED_ENTITLEMENT when one is set.
++#
++# Managed by claude-routine-template: onboarding may refresh this file. Put
++# app-specific values in scripts/ios-config.sh, not here.
++#
++# Written for the bash 3.2 that macOS ships: no mapfile, no associative arrays.
++
++set -euo pipefail
++cd "$(dirname "$0")/.."
++
++IOS_PROJECT=""
++IOS_SCHEME=""
++IOS_TEAM_ID=""
++IOS_APP_ENTITLEMENTS=""
++IOS_EXTENSION_ENTITLEMENTS=""
++IOS_REQUIRED_ENTITLEMENT=""
++if [ -f scripts/ios-config.sh ]; then
++    # shellcheck disable=SC1091
++    . scripts/ios-config.sh
++fi
++
++: "${ASC_KEY_ID:?ASC_KEY_ID is not set}"
++: "${ASC_ISSUER_ID:?ASC_ISSUER_ID is not set}"
++: "${ASC_KEY_P8:?ASC_KEY_P8 is not set}"
++: "${BUILD_NUMBER:?BUILD_NUMBER is not set}"
++
++fail() {
++    echo "== Failed: $*"
++    exit 1
++}
++
++# The project: the configured one, else the only one in the repo.
++if [ -z "$IOS_PROJECT" ]; then
++    found="$(find . -maxdepth 3 -name '*.xcodeproj' \
++        -not -path './.git/*' -not -path '*/Pods/*' -not -path '*/node_modules/*' |
++        sed 's#^\./##' | sort)"
++    count="$(printf '%s\n' "$found" | grep -c . || true)"
++    [ "$count" -eq 1 ] || fail "expected one Xcode project and found $count. Set IOS_PROJECT in scripts/ios-config.sh."
++    IOS_PROJECT="$found"
++fi
++[ -d "$IOS_PROJECT" ] || fail "$IOS_PROJECT does not exist (IOS_PROJECT in scripts/ios-config.sh)."
++SCHEME="${IOS_SCHEME:-$(basename "$IOS_PROJECT" .xcodeproj)}"
++PROJECT_DIR="$(dirname "$IOS_PROJECT")"
++
++WORK="${RUNNER_TEMP:-$(mktemp -d)}/testflight"
++ARCHIVE="$WORK/App.xcarchive"
++EXPORT="$WORK/export"
++rm -rf "$WORK"
++mkdir -p "$WORK"
++
++# xcodebuild and altool both look for the key here.
++KEY_DIR="$HOME/.appstoreconnect/private_keys"
++KEY="$KEY_DIR/AuthKey_$ASC_KEY_ID.p8"
++mkdir -p "$KEY_DIR"
++printf '%s\n' "$ASC_KEY_P8" > "$KEY"
++chmod 600 "$KEY"
++if ! grep -q "BEGIN PRIVATE KEY" "$KEY"; then
++    fail "ASC_KEY_P8 does not look like a .p8 key file (no BEGIN PRIVATE KEY line)."
++fi
++
++# Prints one Release build setting of one target, or nothing.
++setting() { # $1=setting name  $2=target name
++    xcodebuild -showBuildSettings -project "$IOS_PROJECT" -target "$2" -configuration Release 2>/dev/null |
++        awk -v key="$1" '$1 == key && $2 == "=" { sub(/^[^=]*= ?/, ""); print; exit }' || true
++}
++
++# Prints the entitlements file of one target, relative to the repo root, or
++# nothing when the target has none.
++entitlements_of() { # $1=target name
++    local rel
++    rel="$(setting CODE_SIGN_ENTITLEMENTS "$1")"
++    [ -n "$rel" ] || return 0
++    if [ "$PROJECT_DIR" = "." ]; then printf '%s\n' "$rel"; else printf '%s\n' "$PROJECT_DIR/$rel"; fi
++}
++
++bundle_id_of() { # $1=bundle folder
++    /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$1/Info.plist"
++}
++
++xcodebuild -version
++echo "== Archiving build $BUILD_NUMBER of scheme $SCHEME, unsigned"
++xcodebuild archive \
++    -quiet \
++    -project "$IOS_PROJECT" \
++    -scheme "$SCHEME" \
++    -configuration Release \
++    -destination 'generic/platform=iOS' \
++    -archivePath "$ARCHIVE" \
++    CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
++    CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
++    INFOPLIST_KEY_ITSAppUsesNonExemptEncryption=NO
++
++APP="$(find "$ARCHIVE/Products/Applications" -maxdepth 1 -name '*.app' 2>/dev/null | head -1)"
++if [ -z "$APP" ] || [ ! -d "$APP" ]; then
++    echo "== Failed: no .app in the archive. Found:"
++    find "$ARCHIVE/Products" -maxdepth 4 2>/dev/null | head -40
++    exit 1
++fi
++APP_NAME="$(basename "$APP" .app)"
++APP_BUNDLE_ID="$(bundle_id_of "$APP")"
++
++TEAM="${IOS_TEAM_ID:-${ASC_TEAM_ID:-}}"
++[ -n "$TEAM" ] || TEAM="$(setting DEVELOPMENT_TEAM "$APP_NAME")"
++[ -n "$TEAM" ] || fail "no Apple team id. Set IOS_TEAM_ID in scripts/ios-config.sh, add the ASC_TEAM_ID secret, or pick a team for the app target in Xcode."
++
++APP_ENTITLEMENTS="$IOS_APP_ENTITLEMENTS"
++[ -n "$APP_ENTITLEMENTS" ] || APP_ENTITLEMENTS="$(entitlements_of "$APP_NAME")"
++if [ -n "$APP_ENTITLEMENTS" ] && [ ! -f "$APP_ENTITLEMENTS" ]; then
++    fail "the app's entitlements file $APP_ENTITLEMENTS does not exist. Set IOS_APP_ENTITLEMENTS in scripts/ios-config.sh."
++fi
++
++# The app extensions inside the app, one per line.
++EXTENSIONS="$(find "$APP/PlugIns" -maxdepth 1 -name '*.appex' 2>/dev/null | sort || true)"
++
++# Prints the entitlements file for one extension: the configured one, else the
++# one its target names, else nothing.
++extension_entitlements() { # $1=<Name>.appex
++    local line
++    while IFS= read -r line; do
++        case "$line" in
++            "$1="*) printf '%s\n' "${line#*=}"; return 0 ;;
++        esac
++    done <<< "$IOS_EXTENSION_ENTITLEMENTS"
++    entitlements_of "${1%.appex}"
++}
++
++echo "== App: $APP_NAME ($APP_BUNDLE_ID), team $TEAM"
++echo "   entitlements: ${APP_ENTITLEMENTS:-none}"
++
++echo "== Signing ad hoc with entitlements"
++# Sets one string or bool entry, whether or not the file already has it.
++put() { # $1=file $2=key $3=type $4=value
++    /usr/libexec/PlistBuddy -c "Add :$2 $3 $4" "$1" 2>/dev/null ||
++        /usr/libexec/PlistBuddy -c "Set :$2 $4" "$1"
++}
++# Writes a bundle's entitlements: its own file, with the variables Xcode would
++# fill in replaced, plus the two identifiers Xcode adds. A bundle with no file
++# gets the identifiers alone.
++entitlements_for() { # $1=source file, may be empty  $2=bundle id  $3=out
++    local source="$1" bundle_id="$2" out="$3"
++    if [ -n "$source" ]; then
++        sed -e "s/\$(TeamIdentifierPrefix)/$TEAM./g" \
++            -e "s/\$(AppIdentifierPrefix)/$TEAM./g" \
++            -e "s/\$(CFBundleIdentifier)/$bundle_id/g" \
++            -e "s/\$(PRODUCT_BUNDLE_IDENTIFIER)/$bundle_id/g" \
++            "$source" > "$out"
++    else
++        cat > "$out" <<PLIST
++<?xml version="1.0" encoding="UTF-8"?>
++<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
++<plist version="1.0">
++<dict/>
++</plist>
++PLIST
++    fi
++    put "$out" "application-identifier" string "$TEAM.$bundle_id"
++    put "$out" "com.apple.developer.team-identifier" string "$TEAM"
++    put "$out" "get-task-allow" bool false
++}
++
++# Inside out: anything nested first, then each extension, then the app.
++if [ -d "$APP/Frameworks" ]; then
++    find "$APP/Frameworks" -maxdepth 1 \( -name '*.framework' -o -name '*.dylib' \) -print0 |
++        while IFS= read -r -d '' item; do codesign --force --sign - "$item"; done
++fi
++n=0
++while IFS= read -r ext; do
++    [ -n "$ext" ] || continue
++    n=$((n + 1))
++    ext_name="$(basename "$ext")"
++    ext_id="$(bundle_id_of "$ext")"
++    ext_source="$(extension_entitlements "$ext_name")"
++    if [ -n "$ext_source" ] && [ ! -f "$ext_source" ]; then
++        fail "the entitlements file $ext_source for $ext_name does not exist. Set IOS_EXTENSION_ENTITLEMENTS in scripts/ios-config.sh."
++    fi
++    echo "   extension: $ext_name ($ext_id), entitlements: ${ext_source:-none}"
++    entitlements_for "$ext_source" "$ext_id" "$WORK/extension-$n.entitlements"
++    codesign --force --sign - --entitlements "$WORK/extension-$n.entitlements" "$ext"
++done <<< "$EXTENSIONS"
++entitlements_for "$APP_ENTITLEMENTS" "$APP_BUNDLE_ID" "$WORK/app.entitlements"
++codesign --force --sign - --entitlements "$WORK/app.entitlements" "$APP"
++
++cat > "$WORK/ExportOptions.plist" <<PLIST
++<?xml version="1.0" encoding="UTF-8"?>
++<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
++<plist version="1.0">
++<dict>
++    <key>method</key><string>app-store-connect</string>
++    <key>destination</key><string>export</string>
++    <key>teamID</key><string>$TEAM</string>
++    <key>signingStyle</key><string>automatic</string>
++    <key>manageAppVersionAndBuildNumber</key><false/>
++</dict>
++</plist>
++PLIST
++
++echo "== Exporting, signed for the App Store"
++xcodebuild -exportArchive \
++    -archivePath "$ARCHIVE" \
++    -exportOptionsPlist "$WORK/ExportOptions.plist" \
++    -exportPath "$EXPORT" \
++    -allowProvisioningUpdates \
++    -authenticationKeyPath "$KEY" \
++    -authenticationKeyID "$ASC_KEY_ID" \
++    -authenticationKeyIssuerID "$ASC_ISSUER_ID"
++
++IPA="$(find "$EXPORT" -maxdepth 1 -name '*.ipa' | head -1)"
++if [ -z "$IPA" ]; then
++    echo "== Failed: the export produced no .ipa. Found:"
++    ls -la "$EXPORT" || true
++    exit 1
++fi
++
++echo "== Checking the signed build"
++unzip -q "$IPA" -d "$WORK/ipa"
++check_signed() { # $1=bundle folder  $2=name for messages
++    local bundle="$1" name="$2"
++    local details entitlements
++    details="$(codesign -dvv "$bundle" 2>&1)"
++    entitlements="$(codesign -d --entitlements - "$bundle" 2>/dev/null || true)"
++    if ! grep -q "Authority=Apple Distribution" <<<"$details"; then
++        echo "== Failed: $name is not signed with an Apple Distribution certificate:"
++        grep -E "Authority=|Signature=|TeamIdentifier=" <<<"$details" || true
++        exit 1
++    fi
++    if [ -n "$IOS_REQUIRED_ENTITLEMENT" ] && ! grep -q "$IOS_REQUIRED_ENTITLEMENT" <<<"$entitlements"; then
++        echo "== Failed: $name is missing the entitlement $IOS_REQUIRED_ENTITLEMENT. It has:"
++        echo "$entitlements"
++        exit 1
++    fi
++    echo "   $name: distribution signature present"
++}
++SIGNED_APP="$WORK/ipa/Payload/$APP_NAME.app"
++[ -d "$SIGNED_APP" ] || fail "the .ipa does not contain Payload/$APP_NAME.app."
++while IFS= read -r ext; do
++    [ -n "$ext" ] || continue
++    check_signed "$SIGNED_APP/PlugIns/$(basename "$ext")" "$(basename "$ext")"
++done <<< "$EXTENSIONS"
++check_signed "$SIGNED_APP" "the app"
++
++if [ "${SKIP_UPLOAD:-}" = "1" ]; then
++    echo "== Stopped before uploading (SKIP_UPLOAD=1). Build $BUILD_NUMBER is signed and checked."
++    exit 0
++fi
++
++echo "== Uploading build $BUILD_NUMBER to App Store Connect"
++if xcrun --find altool >/dev/null 2>&1; then
++    set +e
++    xcrun altool --upload-app --type ios --file "$IPA" \
++        --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID" 2>&1 | tee "$WORK/upload.log"
++    status=${PIPESTATUS[0]}
++    set -e
++    if [ "$status" -ne 0 ] || grep -qE "ERROR ITMS|Failed to upload|\*\*\* Error" "$WORK/upload.log"; then
++        fail "the upload did not succeed."
++    fi
++else
++    # No altool in this Xcode: let xcodebuild export again and upload itself.
++    sed -i '' 's#<string>export</string>#<string>upload</string>#' "$WORK/ExportOptions.plist"
++    xcodebuild -exportArchive \
++        -archivePath "$ARCHIVE" \
++        -exportOptionsPlist "$WORK/ExportOptions.plist" \
++        -exportPath "$WORK/upload" \
++        -allowProvisioningUpdates \
++        -authenticationKeyPath "$KEY" \
++        -authenticationKeyID "$ASC_KEY_ID" \
++        -authenticationKeyIssuerID "$ASC_ISSUER_ID"
++fi
++
++echo "== Uploaded build $BUILD_NUMBER. Apple processes it before it appears in TestFlight."
+diff --git a/scripts/xcode-test.sh b/scripts/xcode-test.sh
+new file mode 100644
+index 0000000..597539f
+--- /dev/null
++++ b/scripts/xcode-test.sh
+@@ -0,0 +1,148 @@
++#!/bin/bash
++#
++# Builds the app's scheme, and any extra schemes, and runs the app's tests on
++# an iPhone simulator. Exits non-zero if any step fails.
++#
++# This is what CI (.github/workflows/test.yml) and the Claude run pipeline
++# call. It needs a Mac with Xcode and at least one iPhone simulator installed.
++# It needs no certificate, provisioning profile or Apple account.
++#
++# Usage: bash ./scripts/xcode-test.sh          build, then test
++#        bash ./scripts/xcode-test.sh build    build only
++#   SIMULATOR_UDID=<udid>  use this simulator instead of picking one
++#
++# What it builds comes from scripts/ios-config.sh. With that file empty it
++# uses the one Xcode project in the repo and the scheme named after it.
++#
++# Managed by claude-routine-template: onboarding may refresh this file. Put
++# app-specific values in scripts/ios-config.sh, not here.
++#
++# Written for the bash 3.2 that macOS ships: no mapfile, no associative arrays.
++
++set -euo pipefail
++
++cd "$(dirname "$0")/.."
++
++MODE="${1:-test}"
++
++IOS_PROJECT=""
++IOS_SCHEME=""
++IOS_EXTRA_SCHEMES=""
++IOS_SKIP_TESTS=""
++if [ -f scripts/ios-config.sh ]; then
++    # shellcheck disable=SC1091
++    . scripts/ios-config.sh
++fi
++
++# The project: the configured one, else the only one in the repo.
++if [ -z "$IOS_PROJECT" ]; then
++    found="$(find . -maxdepth 3 -name '*.xcodeproj' \
++        -not -path './.git/*' -not -path '*/Pods/*' -not -path '*/node_modules/*' |
++        sed 's#^\./##' | sort)"
++    count="$(printf '%s\n' "$found" | grep -c . || true)"
++    if [ "$count" -eq 0 ]; then
++        echo "error: no Xcode project found. Create one in Xcode and commit it, or set IOS_PROJECT in scripts/ios-config.sh." >&2
++        exit 1
++    fi
++    if [ "$count" -gt 1 ]; then
++        echo "error: more than one Xcode project found. Set IOS_PROJECT in scripts/ios-config.sh to one of:" >&2
++        printf '  %s\n' $found >&2
++        exit 1
++    fi
++    IOS_PROJECT="$found"
++fi
++if [ ! -d "$IOS_PROJECT" ]; then
++    echo "error: $IOS_PROJECT does not exist (IOS_PROJECT in scripts/ios-config.sh)." >&2
++    exit 1
++fi
++SCHEME="${IOS_SCHEME:-$(basename "$IOS_PROJECT" .xcodeproj)}"
++
++# Sign ad hoc ("-"), with no team: nothing has to be installed on the machine.
++# Signing is not switched off completely (CODE_SIGNING_ALLOWED=NO), because
++# that drops the entitlements, and an app that needs one of them at launch
++# (an App Group, for example) then crashes in the tests.
++SIGNING=(CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO DEVELOPMENT_TEAM=)
++
++# Picks an available iPhone simulator on the newest installed iOS runtime.
++# A simulator that is already booted wins, so a local run reuses it.
++pick_simulator() {
++    xcrun simctl list devices available | awk '
++        /^-- / {
++            version = ""
++            if ($2 == "iOS") version = $3
++            next
++        }
++        version != "" && /^ +iPhone / {
++            if (!match($0, /\([0-9A-F-]{36}\)/)) next
++            udid = substr($0, RSTART + 1, RLENGTH - 2)
++            name = substr($0, 1, RSTART - 1)
++            gsub(/^ +| +$/, "", name)
++            booted = ($0 ~ /\(Booted\)/) ? 1 : 0
++            split(version, part, ".")
++            rank = part[1] * 1000000 + part[2] * 1000 + part[3]
++            if (rank > bestRank || (rank == bestRank && booted > bestBooted)) {
++                bestRank = rank
++                bestBooted = booted
++                best = udid "\t" name "\tiOS " version
++            }
++        }
++        END { if (best != "") print best }
++    '
++}
++
++if [ -n "${SIMULATOR_UDID:-}" ]; then
++    udid="$SIMULATOR_UDID"
++    description="$udid (from SIMULATOR_UDID)"
++else
++    picked="$(pick_simulator)"
++    if [ -z "$picked" ]; then
++        echo "error: no available iPhone simulator found." >&2
++        xcrun simctl list devices available >&2
++        exit 1
++    fi
++    IFS=$'\t' read -r udid name runtime <<< "$picked"
++    description="$name, $runtime ($udid)"
++fi
++
++echo "== Xcode"
++xcodebuild -version
++echo "== Project: $IOS_PROJECT, scheme $SCHEME"
++echo "== Simulator: $description"
++
++destination="platform=iOS Simulator,id=$udid"
++started=$SECONDS
++
++build() {
++    echo "== Building scheme $1"
++    xcodebuild build \
++        -project "$IOS_PROJECT" \
++        -scheme "$1" \
++        -destination "$destination" \
++        "${SIGNING[@]}"
++}
++
++build "$SCHEME"
++for extra in $IOS_EXTRA_SCHEMES; do
++    build "$extra"
++done
++
++if [ "$MODE" = "build" ]; then
++    echo "== Passed: built in $((SECONDS - started))s (build only, no tests run)"
++    exit 0
++fi
++if [ "$IOS_SKIP_TESTS" = "1" ]; then
++    echo "== Passed: built in $((SECONDS - started))s. Tests are switched off (IOS_SKIP_TESTS=1 in scripts/ios-config.sh), so nothing was tested."
++    exit 0
++fi
++
++echo "== Testing scheme $SCHEME"
++xcodebuild test \
++    -project "$IOS_PROJECT" \
++    -scheme "$SCHEME" \
++    -destination "$destination" \
++    -parallel-testing-enabled NO \
++    "${SIGNING[@]}"
++
++echo "== Passed: built and tested in $((SECONDS - started))s"
++echo "== Xcode: $(xcodebuild -version | tr '\n' ' ')"
++echo "== Simulator: $description"
