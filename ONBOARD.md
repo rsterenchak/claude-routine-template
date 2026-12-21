@@ -100,6 +100,26 @@ Follow the printed checklist. The script gets you the files, the shape-appropria
 
 The README's "What to do after creating a repo from this template" section is the full checklist — the steps are identical whether you came via the template button or this script. The one difference: this script auto-fills the placeholders and picks the workflow for your shape, so you skip the manual variant-selection and placeholder-filling steps.
 
+## Starting from nothing
+
+`onboard.sh` needs a repo that exists. `create-repo.sh` is the step before it:
+it generates a new repo from one of the `template-*` repos and, given an app
+name, replaces the template's `AppTemplate` placeholder in every file, file name
+and folder name. The **Onboard a repo** workflow runs it first when its
+`create_from` input is set, then onboards the result in the same run:
+
+| input | value |
+|---|---|
+| `target_repo` | `owner/NewRepo` — must not exist yet |
+| `create_from` | `owner/template-ios` (any `template-*` repo of the same owner) |
+| `app_name` | `TrailNotes` — optional; without it nothing is renamed |
+
+It refuses when the target already exists, when the source is not a `template-*`
+repo of the same owner, or when GitHub does not have the source marked as a
+template. New repos are public; set `CREATE_VISIBILITY=private` on a laptop run.
+`ONBOARD_PAT` must be allowed to create repositories: "All repositories" access
+with Administration read and write.
+
 ## Refreshing and undoing
 
 **Onboard brings a repo current. Offboard takes it out.** Two scripts, one axis each.

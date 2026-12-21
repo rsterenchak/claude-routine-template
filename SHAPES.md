@@ -385,30 +385,11 @@ No Capture card — there is no runnable head.
 
 Native iPhone app in an Xcode project. Swift, SwiftUI, SpriteKit, WidgetKit.
 
-**No template** — an Xcode project carries a bundle id and a team that belong to
-one app and one account. Create the project in Xcode on a Mac, then onboard.
-
-This is the least-proven shape. The scripts are the ones `Anchor_Habits` ships
-with, with that app's names taken out, and no second app has uploaded through
-them yet.
-
-**1 · Clone the repo on the Mac** — create it on GitHub first, empty, with a README so `main` exists
-
-```bash
-git clone https://github.com/OWNER/REPO.git && cd REPO
-```
-
-**2 · Create the app in Xcode**: File > New > Project > iOS > App, saved into the
-clone. Tick "Include Tests" and pick your team. Xcode writes
-`MyApp/MyApp.xcodeproj`; leave it one folder down. Then share the scheme
-(Product > Scheme > Manage Schemes, tick Shared), or it is not in the repo and CI
-cannot see it.
-
-**3 · Commit and push**, then Check from the app.
-
-```bash
-git add -A && git commit -m "Add the Xcode project" && git push
-```
+**Template:** `rsterenchak/template-ios` — a SwiftUI app, a unit-test target, a
+UI-test target and a shared scheme, one folder down, with the account's team and
+`com.rsterenchak.<AppName>` as the bundle id. Its placeholder name is
+`AppTemplate`; a repo created through onboarding with an app name has it
+replaced everywhere, and no Mac is needed to create one.
 
 **Onboarding adds:** `test.yml` (build and test on a macOS runner),
 `testflight.yml`, `scripts/xcode-test.sh`, `scripts/testflight-upload.sh`,
@@ -422,9 +403,18 @@ git add -A && git commit -m "Add the Xcode project" && git push
   "Variables: read and write"; without it onboarding prints the manual step, and
   until the variable exists every Claude run fails at its test step.
 - **Detection needs the `.xcodeproj`, and no `package.json` or .NET project.** A
-  new repo with only a README resolves to `repo-only`. Push the Xcode project
-  first, or pick `ios` at the shape prompt. A React Native or MAUI repo keeps its
-  own shape even though it has an `ios/` folder.
+  repo made from the template has one from its first commit. A repo with only a
+  README resolves to `repo-only`: push the Xcode project first, or pick `ios` at
+  the shape prompt. A React Native or MAUI repo keeps its own shape even though
+  it has an `ios/` folder.
+- **Rename before the first build when you use the template by hand.** "Use this
+  template" on GitHub leaves the app called `AppTemplate`.
+  `create-repo.sh --rename-only <dir> <AppName>` renames a clone; creating the
+  repo through onboarding does it for you.
+- **The app name is a Swift module name**: letters, digits and underscores, not
+  starting with a digit. The repo name can differ from it.
+- **Replace the placeholder icon** (`AppIcon.png`) before a build goes to
+  testers. It is there so an upload passes validation.
 - **Share the scheme.** An unshared scheme lives in your user data, not in the
   repo. Preflight warns when the project has none.
 - **Have a test target, or say so.** `xcodebuild test` fails on a scheme with no

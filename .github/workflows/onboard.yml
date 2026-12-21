@@ -31,6 +31,10 @@ run-name: Onboard ${{ inputs.target_repo }}${{ inputs.refresh != 'none' && forma
 #                               target's upload passes without uploading until all three
 #                               are set. ASC_TEAM_ID (the Apple team id) is optional too.
 #
+# create_from (optional) makes the target first, from one of this account's
+# template-* repos, and needs ONBOARD_PAT to be allowed to create repositories:
+# "All repositories" access with Administration read and write.
+#
 # An ios target also gets the repository VARIABLE CI_RUNNER, which needs
 # ONBOARD_PAT to carry "Variables: read and write"; without it onboard.sh
 # prints the one manual step instead.
@@ -80,6 +84,16 @@ on:
         required: false
         type: string
         default: ""
+      create_from:
+        description: "Create target_repo first, from this template repo (owner/template-x). Blank = onboard a repo that already exists"
+        required: false
+        type: string
+        default: ""
+      app_name:
+        description: "With create_from: the app's name, replacing the template's AppTemplate placeholder (letters, digits, underscores)"
+        required: false
+        type: string
+        default: ""
 
 # Serialize onboarding of the same repo so two dispatches can't race on the push.
 concurrency:
@@ -112,6 +126,24 @@ jobs:
         run: |
           git config --global user.name "claude-onboard[bot]"
           git config --global user.email "claude-onboard@users.noreply.github.com"
+
+      # One tap from nothing: with create_from set, the target does not exist
+      # yet. create-repo.sh generates it from the template, waits for GitHub to
+      # commit the template's files, and (with app_name) replaces the template's
+      # placeholder name. It refuses when the target already exists, so this step
+      # can never write to a repo it did not just create. Skipped on a preflight,
+      # which must write nothing. Everything below then runs unchanged: the
+      # clone finds the new repo and onboard.sh detects its shape as usual.
+      - name: Create the repo from a template
+        if: ${{ inputs.create_from != '' && inputs.preflight != 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.ONBOARD_PAT }}
+          TARGET_REPO: ${{ inputs.target_repo }}
+          CREATE_FROM: ${{ inputs.create_from }}
+          APP_NAME: ${{ inputs.app_name }}
+        run: |
+          chmod +x create-repo.sh
+          ./create-repo.sh
 
       - name: Clone the target repo
         env:
