@@ -1,0 +1,341 @@
+diff --git a/.github/workflows/onboard.yml b/.github/workflows/onboard.yml
+index 95185ad..8b47aa0 100644
+--- a/.github/workflows/onboard.yml
++++ b/.github/workflows/onboard.yml
+@@ -31,6 +31,10 @@ run-name: Onboard ${{ inputs.target_repo }}${{ inputs.refresh != 'none' && forma
+ #                               target's upload passes without uploading until all three
+ #                               are set. ASC_TEAM_ID (the Apple team id) is optional too.
+ #
++# create_from (optional) makes the target first, from one of this account's
++# template-* repos, and needs ONBOARD_PAT to be allowed to create repositories:
++# "All repositories" access with Administration read and write.
++#
+ # An ios target also gets the repository VARIABLE CI_RUNNER, which needs
+ # ONBOARD_PAT to carry "Variables: read and write"; without it onboard.sh
+ # prints the one manual step instead.
+@@ -80,6 +84,16 @@ on:
+         required: false
+         type: string
+         default: ""
++      create_from:
++        description: "Create target_repo first, from this template repo (owner/template-x). Blank = onboard a repo that already exists"
++        required: false
++        type: string
++        default: ""
++      app_name:
++        description: "With create_from: the app's name, replacing the template's AppTemplate placeholder (letters, digits, underscores)"
++        required: false
++        type: string
++        default: ""
+ 
+ # Serialize onboarding of the same repo so two dispatches can't race on the push.
+ concurrency:
+@@ -113,6 +127,24 @@ jobs:
+           git config --global user.name "claude-onboard[bot]"
+           git config --global user.email "claude-onboard@users.noreply.github.com"
+ 
++      # One tap from nothing: with create_from set, the target does not exist
++      # yet. create-repo.sh generates it from the template, waits for GitHub to
++      # commit the template's files, and (with app_name) replaces the template's
++      # placeholder name. It refuses when the target already exists, so this step
++      # can never write to a repo it did not just create. Skipped on a preflight,
++      # which must write nothing. Everything below then runs unchanged: the
++      # clone finds the new repo and onboard.sh detects its shape as usual.
++      - name: Create the repo from a template
++        if: ${{ inputs.create_from != '' && inputs.preflight != 'true' }}
++        env:
++          GH_TOKEN: ${{ secrets.ONBOARD_PAT }}
++          TARGET_REPO: ${{ inputs.target_repo }}
++          CREATE_FROM: ${{ inputs.create_from }}
++          APP_NAME: ${{ inputs.app_name }}
++        run: |
++          chmod +x create-repo.sh
++          ./create-repo.sh
++
+       - name: Clone the target repo
+         env:
+           PAT: ${{ secrets.ONBOARD_PAT }}
+diff --git a/ONBOARD.md b/ONBOARD.md
+index f630b94..cc6d77b 100644
+--- a/ONBOARD.md
++++ b/ONBOARD.md
+@@ -100,6 +100,26 @@ Follow the printed checklist. The script gets you the files, the shape-appropria
+ 
+ The README's "What to do after creating a repo from this template" section is the full checklist — the steps are identical whether you came via the template button or this script. The one difference: this script auto-fills the placeholders and picks the workflow for your shape, so you skip the manual variant-selection and placeholder-filling steps.
+ 
++## Starting from nothing
++
++`onboard.sh` needs a repo that exists. `create-repo.sh` is the step before it:
++it generates a new repo from one of the `template-*` repos and, given an app
++name, replaces the template's `AppTemplate` placeholder in every file, file name
++and folder name. The **Onboard a repo** workflow runs it first when its
++`create_from` input is set, then onboards the result in the same run:
++
++| input | value |
++|---|---|
++| `target_repo` | `owner/NewRepo` — must not exist yet |
++| `create_from` | `owner/template-ios` (any `template-*` repo of the same owner) |
++| `app_name` | `TrailNotes` — optional; without it nothing is renamed |
++
++It refuses when the target already exists, when the source is not a `template-*`
++repo of the same owner, or when GitHub does not have the source marked as a
++template. New repos are public; set `CREATE_VISIBILITY=private` on a laptop run.
++`ONBOARD_PAT` must be allowed to create repositories: "All repositories" access
++with Administration read and write.
++
+ ## Refreshing and undoing
+ 
+ **Onboard brings a repo current. Offboard takes it out.** Two scripts, one axis each.
+diff --git a/SHAPES.md b/SHAPES.md
+index 2058651..4be7e70 100644
+--- a/SHAPES.md
++++ b/SHAPES.md
+@@ -385,30 +385,11 @@ No Capture card — there is no runnable head.
+ 
+ Native iPhone app in an Xcode project. Swift, SwiftUI, SpriteKit, WidgetKit.
+ 
+-**No template** — an Xcode project carries a bundle id and a team that belong to
+-one app and one account. Create the project in Xcode on a Mac, then onboard.
+-
+-This is the least-proven shape. The scripts are the ones `Anchor_Habits` ships
+-with, with that app's names taken out, and no second app has uploaded through
+-them yet.
+-
+-**1 · Clone the repo on the Mac** — create it on GitHub first, empty, with a README so `main` exists
+-
+-```bash
+-git clone https://github.com/OWNER/REPO.git && cd REPO
+-```
+-
+-**2 · Create the app in Xcode**: File > New > Project > iOS > App, saved into the
+-clone. Tick "Include Tests" and pick your team. Xcode writes
+-`MyApp/MyApp.xcodeproj`; leave it one folder down. Then share the scheme
+-(Product > Scheme > Manage Schemes, tick Shared), or it is not in the repo and CI
+-cannot see it.
+-
+-**3 · Commit and push**, then Check from the app.
+-
+-```bash
+-git add -A && git commit -m "Add the Xcode project" && git push
+-```
++**Template:** `rsterenchak/template-ios` — a SwiftUI app, a unit-test target, a
++UI-test target and a shared scheme, one folder down, with the account's team and
++`com.rsterenchak.<AppName>` as the bundle id. Its placeholder name is
++`AppTemplate`; a repo created through onboarding with an app name has it
++replaced everywhere, and no Mac is needed to create one.
+ 
+ **Onboarding adds:** `test.yml` (build and test on a macOS runner),
+ `testflight.yml`, `scripts/xcode-test.sh`, `scripts/testflight-upload.sh`,
+@@ -422,9 +403,18 @@ git add -A && git commit -m "Add the Xcode project" && git push
+   "Variables: read and write"; without it onboarding prints the manual step, and
+   until the variable exists every Claude run fails at its test step.
+ - **Detection needs the `.xcodeproj`, and no `package.json` or .NET project.** A
+-  new repo with only a README resolves to `repo-only`. Push the Xcode project
+-  first, or pick `ios` at the shape prompt. A React Native or MAUI repo keeps its
+-  own shape even though it has an `ios/` folder.
++  repo made from the template has one from its first commit. A repo with only a
++  README resolves to `repo-only`: push the Xcode project first, or pick `ios` at
++  the shape prompt. A React Native or MAUI repo keeps its own shape even though
++  it has an `ios/` folder.
++- **Rename before the first build when you use the template by hand.** "Use this
++  template" on GitHub leaves the app called `AppTemplate`.
++  `create-repo.sh --rename-only <dir> <AppName>` renames a clone; creating the
++  repo through onboarding does it for you.
++- **The app name is a Swift module name**: letters, digits and underscores, not
++  starting with a digit. The repo name can differ from it.
++- **Replace the placeholder icon** (`AppIcon.png`) before a build goes to
++  testers. It is there so an upload passes validation.
+ - **Share the scheme.** An unshared scheme lives in your user data, not in the
+   repo. Preflight warns when the project has none.
+ - **Have a test target, or say so.** `xcodebuild test` fails on a scheme with no
+diff --git a/create-repo.sh b/create-repo.sh
+new file mode 100755
+index 0000000..b29d75e
+--- /dev/null
++++ b/create-repo.sh
+@@ -0,0 +1,185 @@
++#!/usr/bin/env bash
++# create-repo.sh — make a new repo from one of the template-* repos, so that
++# onboarding can start from nothing. The step before onboard.sh, not a part of
++# it: onboard.sh scaffolds a repo that exists, this makes the repo exist.
++#
++# Run by onboard.yml when its `create_from` input is set. On a laptop:
++#
++#   TARGET_REPO=owner/NewRepo CREATE_FROM=owner/template-ios APP_NAME=TrailNotes \
++#     GH_TOKEN=<pat> ./create-repo.sh
++#
++# What it does, in order:
++#   1. Refuses unless the target does NOT exist, the source is a template-*
++#      repo of the same owner, and GitHub has it marked as a template.
++#   2. Generates the repo (POST /repos/{template}/generate) and waits for the
++#      first commit, which GitHub writes asynchronously.
++#   3. With APP_NAME set, replaces the template's placeholder name everywhere
++#      it appears — file contents, file names, folder names — writes a README
++#      for the new app, and pushes that as one commit.
++#
++# It never touches a repo that already exists: the existence check is the
++# first network call, and every later step works on the repo it just made.
++#
++# Env:
++#   TARGET_REPO        owner/name of the repo to create. Required.
++#   CREATE_FROM        owner/template-<x> to generate it from. Required.
++#   GH_TOKEN           token for gh and for the clone. Needs Administration
++#                      read/write on all repositories (creating a repo) and
++#                      Contents read/write (the rename commit). Required.
++#   APP_NAME           the app's name, a Swift/C# identifier. Optional: with it
++#                      empty the repo is generated and left as the template has it.
++#   CREATE_VISIBILITY  public (default) or private.
++#   CREATE_PLACEHOLDER the name the template uses for itself. Default AppTemplate.
++#
++# Offline check of the rename alone, no network and no token:
++#   ./create-repo.sh --rename-only <dir> <AppName>
++
++set -euo pipefail
++
++PLACEHOLDER="${CREATE_PLACEHOLDER:-AppTemplate}"
++
++fail() { echo "create-repo: $*" >&2; exit 1; }
++
++# A name that is safe both as a Swift module and inside a sed replacement:
++# letters, digits and underscores, not starting with a digit.
++valid_app_name() {
++  [[ "$1" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]
++}
++
++# rename_placeholder <dir> <name> — replace PLACEHOLDER with <name> in every
++# text file's contents and in every file and folder name under <dir>. .git is
++# left alone. Paths are renamed deepest first, so a folder is renamed only
++# after everything inside it has been.
++rename_placeholder() {
++  local dir="$1" name="$2" f base
++  valid_app_name "$name" || fail "'$name' is not a valid app name (letters, digits, underscores; not starting with a digit)"
++  [ "$name" != "$PLACEHOLDER" ] || fail "the app name is the template's own placeholder ($PLACEHOLDER)"
++
++  # -I skips binary files (the app icon); -Z/-0 keeps odd file names whole.
++  if grep -rlIZ --exclude-dir=.git -- "$PLACEHOLDER" "$dir" >/dev/null 2>&1; then
++    grep -rlIZ --exclude-dir=.git -- "$PLACEHOLDER" "$dir" \
++      | xargs -0 sed -i "s/${PLACEHOLDER}/${name}/g"
++  fi
++
++  while IFS= read -r -d '' f; do
++    base="$(basename "$f")"
++    mv "$f" "$(dirname "$f")/${base//$PLACEHOLDER/$name}"
++  done < <(find "$dir" -depth -name "*${PLACEHOLDER}*" -not -path '*/.git/*' -print0)
++
++  # Nothing may be left behind: a half-renamed Xcode project builds a target
++  # whose folder no longer exists.
++  if grep -rlI --exclude-dir=.git -- "$PLACEHOLDER" "$dir" >/dev/null 2>&1 \
++     || [ -n "$(find "$dir" -name "*${PLACEHOLDER}*" -not -path '*/.git/*' -print -quit)" ]; then
++    fail "the placeholder $PLACEHOLDER is still present after the rename"
++  fi
++}
++
++if [ "${1:-}" = "--rename-only" ]; then
++  [ $# -eq 3 ] || fail "usage: create-repo.sh --rename-only <dir> <AppName>"
++  [ -d "$2" ] || fail "'$2' is not a directory"
++  rename_placeholder "$2" "$3"
++  echo "create-repo: renamed $PLACEHOLDER to $3 under $2"
++  exit 0
++fi
++
++: "${TARGET_REPO:?create-repo: TARGET_REPO is required (owner/name)}"
++: "${CREATE_FROM:?create-repo: CREATE_FROM is required (owner/template-x)}"
++: "${GH_TOKEN:?create-repo: GH_TOKEN is required}"
++APP_NAME="${APP_NAME:-}"
++VISIBILITY="${CREATE_VISIBILITY:-public}"
++
++slug_re='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
++[[ "$TARGET_REPO" =~ $slug_re ]] || fail "TARGET_REPO must be owner/name, got '$TARGET_REPO'"
++[[ "$CREATE_FROM" =~ $slug_re ]] || fail "CREATE_FROM must be owner/name, got '$CREATE_FROM'"
++
++owner="${TARGET_REPO%%/*}"
++name="${TARGET_REPO#*/}"
++tmpl_owner="${CREATE_FROM%%/*}"
++tmpl_name="${CREATE_FROM#*/}"
++
++# Only this account's own template-* repos are a valid source. The workflow is
++# dispatched with a token that can write to every repo, so the source is pinned
++# down here rather than trusted from the input.
++[ "$tmpl_owner" = "$owner" ] || fail "the template ($CREATE_FROM) and the new repo ($TARGET_REPO) must have the same owner"
++[[ "$tmpl_name" == template-* ]] || fail "'$CREATE_FROM' is not a template-* repo"
++case "$VISIBILITY" in
++  public)  private=false ;;
++  private) private=true ;;
++  *) fail "CREATE_VISIBILITY must be public or private, got '$VISIBILITY'" ;;
++esac
++if [ -n "$APP_NAME" ]; then
++  valid_app_name "$APP_NAME" || fail "'$APP_NAME' is not a valid app name (letters, digits, underscores; not starting with a digit)"
++  [ "$APP_NAME" != "$PLACEHOLDER" ] || fail "the app name is the template's own placeholder ($PLACEHOLDER)"
++fi
++
++# 1. The target must not exist. Checked before anything is created, and this
++#    script only ever writes to the repo it creates below.
++if gh api "repos/${TARGET_REPO}" --jq .full_name >/dev/null 2>&1; then
++  fail "${TARGET_REPO} already exists — onboard it as an existing repo (run without create_from)"
++fi
++is_template="$(gh api "repos/${CREATE_FROM}" --jq .is_template 2>/dev/null || true)"
++[ "$is_template" = "true" ] || fail "${CREATE_FROM} was not found, or is not marked as a template repository (Settings > General > Template repository)"
++
++# 2. Generate. A 403 here means the token cannot create repositories: it needs
++#    Administration read/write and access to all repositories.
++echo "create-repo: generating ${TARGET_REPO} (${VISIBILITY}) from ${CREATE_FROM}"
++gen_err="$(mktemp)"
++if ! gh api -X POST "repos/${CREATE_FROM}/generate" \
++       -f owner="$owner" -f name="$name" \
++       -F private="$private" -F include_all_branches=false \
++       --jq .full_name 2>"$gen_err"; then
++  cat "$gen_err" >&2
++  fail "GitHub refused to generate ${TARGET_REPO}. On a 403, give the token Administration read/write on all repositories."
++fi
++rm -f "$gen_err"
++
++# GitHub answers before the template's files are committed. Wait for the first
++# commit on main, or the clone below (and onboard.yml's own) gets an empty repo.
++ready=false
++for i in $(seq 1 24); do
++  if gh api "repos/${TARGET_REPO}/commits?per_page=1" --jq '.[0].sha' >/dev/null 2>&1; then
++    ready=true
++    break
++  fi
++  echo "create-repo: waiting for the first commit (${i}/24)"
++  sleep 5
++done
++[ "$ready" = "true" ] || fail "${TARGET_REPO} was created but still has no commit after 2 minutes"
++
++if [ -z "$APP_NAME" ]; then
++  echo "create-repo: ${TARGET_REPO} created; no app name given, so nothing was renamed"
++  exit 0
++fi
++
++# 3. Name the app. The repo exists from here on, so a failure below leaves it
++#    created but still carrying the placeholder, and a second run would refuse
++#    it as "already exists". Say how to get out of that state.
++work="$(mktemp -d)"
++named=false
++on_exit() {
++  rm -rf "$work"
++  if [ "$named" != "true" ]; then
++    echo "create-repo: ${TARGET_REPO} was created but NOT renamed to ${APP_NAME}." >&2
++    echo "create-repo: delete it and run again, or clone it and run: create-repo.sh --rename-only <clone> ${APP_NAME}" >&2
++  fi
++}
++trap on_exit EXIT
++git clone -q "https://x-access-token:${GH_TOKEN}@github.com/${TARGET_REPO}" "$work/repo"
++
++if ! grep -rqI --exclude-dir=.git -- "$PLACEHOLDER" "$work/repo" \
++   && [ -z "$(find "$work/repo" -name "*${PLACEHOLDER}*" -not -path '*/.git/*' -print -quit)" ]; then
++  echo "create-repo: ${CREATE_FROM} carries no ${PLACEHOLDER} placeholder — nothing to rename"
++  named=true
++  exit 0
++fi
++
++# The template's README describes the template. The new repo gets its own,
++# written before the rename so the template's wording does not survive it.
++printf '# %s\n\nCreated from `%s`.\n' "$APP_NAME" "$CREATE_FROM" > "$work/repo/README.md"
++rename_placeholder "$work/repo" "$APP_NAME"
++
++git -C "$work/repo" add -A
++git -C "$work/repo" commit -q -m "Name the app ${APP_NAME}"
++git -C "$work/repo" push -q origin HEAD
++named=true
++echo "create-repo: ${TARGET_REPO} created and named ${APP_NAME}"
