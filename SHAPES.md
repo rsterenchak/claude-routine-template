@@ -411,8 +411,9 @@ replaced everywhere, and no Mac is needed to create one.
   template" on GitHub leaves the app called `AppTemplate`.
   `create-repo.sh --rename-only <dir> <AppName>` renames a clone; creating the
   repo through onboarding does it for you.
-- **The app name is a Swift module name**: letters, digits and underscores, not
-  starting with a digit. The repo name can differ from it.
+- **The app name is a Swift module name**: letters, digits and underscores,
+  starting with a letter. The repo name can differ from it. An underscore in the
+  name becomes a hyphen in the bundle id, which allows no underscores.
 - **Replace the placeholder icon** (`AppIcon.png`) before a build goes to
   testers. It is there so an upload passes validation.
 - **Share the scheme.** An unshared scheme lives in your user data, not in the

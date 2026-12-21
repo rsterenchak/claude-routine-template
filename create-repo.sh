@@ -41,9 +41,9 @@ PLACEHOLDER="${CREATE_PLACEHOLDER:-AppTemplate}"
 fail() { echo "create-repo: $*" >&2; exit 1; }
 
 # A name that is safe both as a Swift module and inside a sed replacement:
-# letters, digits and underscores, not starting with a digit.
+# letters, digits and underscores, starting with a letter.
 valid_app_name() {
-  [[ "$1" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]
+  [[ "$1" =~ ^[A-Za-z][A-Za-z0-9_]*$ ]]
 }
 
 # rename_placeholder <dir> <name> — replace PLACEHOLDER with <name> in every
@@ -52,13 +52,28 @@ valid_app_name() {
 # after everything inside it has been.
 rename_placeholder() {
   local dir="$1" name="$2" f base
-  valid_app_name "$name" || fail "'$name' is not a valid app name (letters, digits, underscores; not starting with a digit)"
+  valid_app_name "$name" || fail "'$name' is not a valid app name (letters, digits, underscores; starting with a letter)"
   [ "$name" != "$PLACEHOLDER" ] || fail "the app name is the template's own placeholder ($PLACEHOLDER)"
 
   # -I skips binary files (the app icon); -Z/-0 keeps odd file names whole.
   if grep -rlIZ --exclude-dir=.git -- "$PLACEHOLDER" "$dir" >/dev/null 2>&1; then
     grep -rlIZ --exclude-dir=.git -- "$PLACEHOLDER" "$dir" \
       | xargs -0 sed -i "s/${PLACEHOLDER}/${name}/g"
+  fi
+
+  # A bundle id takes letters, digits, hyphens and periods, never an underscore.
+  # The replace above wrote the app name into it unchanged, so an app called
+  # My_App got com.owner.My_App, which signing and App Store Connect reject.
+  # Turn each underscore inside a bundle id value into a hyphen, as Xcode does
+  # when it derives one from a product name. Both project formats are covered:
+  # "PRODUCT_BUNDLE_IDENTIFIER": "a.b_c" and PRODUCT_BUNDLE_IDENTIFIER = a.b_c;
+  if grep -rlIZ --exclude-dir=.git -- "PRODUCT_BUNDLE_IDENTIFIER" "$dir" >/dev/null 2>&1; then
+    grep -rlIZ --exclude-dir=.git -- "PRODUCT_BUNDLE_IDENTIFIER" "$dir" \
+      | xargs -0 sed -i -E '/PRODUCT_BUNDLE_IDENTIFIER/{
+:a
+s/(PRODUCT_BUNDLE_IDENTIFIER"?[ :=]+"?[^"_;]*)_/\1-/
+ta
+}'
   fi
 
   while IFS= read -r -d '' f; do
@@ -108,7 +123,7 @@ case "$VISIBILITY" in
   *) fail "CREATE_VISIBILITY must be public or private, got '$VISIBILITY'" ;;
 esac
 if [ -n "$APP_NAME" ]; then
-  valid_app_name "$APP_NAME" || fail "'$APP_NAME' is not a valid app name (letters, digits, underscores; not starting with a digit)"
+  valid_app_name "$APP_NAME" || fail "'$APP_NAME' is not a valid app name (letters, digits, underscores; starting with a letter)"
   [ "$APP_NAME" != "$PLACEHOLDER" ] || fail "the app name is the template's own placeholder ($PLACEHOLDER)"
 fi
 
