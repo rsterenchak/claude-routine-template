@@ -1,0 +1,107 @@
+diff --git a/.github/workflows/apply-patch.yml b/.github/workflows/apply-patch.yml
+index fd57b21..0ba21fd 100644
+--- a/.github/workflows/apply-patch.yml
++++ b/.github/workflows/apply-patch.yml
+@@ -54,12 +54,40 @@ jobs:
+           git config user.name "github-actions[bot]"
+           git config user.email "github-actions[bot]@users.noreply.github.com"
+ 
++          # Push, and when main moved underneath this job, rebase onto it and
++          # push again. Uploading a patch triggers every push workflow at once,
++          # and one of them (the source manifest job) commits to main too; when
++          # it wins the race a plain `git push` here is rejected and the patch
++          # stays in the inbox although it applied cleanly (observed 2026-12-21,
++          # patch 0008). The patch commits touch only the patched files and
++          # patches/, so a rebase over an unrelated commit is conflict-free; a
++          # real conflict aborts the rebase and fails the job with the patch
++          # still queued.
++          push_with_rebase() {
++            local attempt
++            for attempt in 1 2 3 4 5; do
++              if git push; then
++                return 0
++              fi
++              echo "Push rejected (attempt ${attempt} of 5): main moved. Rebasing onto it."
++              if ! git pull --rebase origin main; then
++                git rebase --abort 2>/dev/null || true
++                echo "### ❌ Could not rebase the applied patches onto main" >> "$GITHUB_STEP_SUMMARY"
++                echo "Nothing was pushed; the patches are still in patches/inbox/. Run this workflow again." >> "$GITHUB_STEP_SUMMARY"
++                return 1
++              fi
++              sleep $((attempt * 3))
++            done
++            echo "### ❌ Push still rejected after 5 attempts" >> "$GITHUB_STEP_SUMMARY"
++            return 1
++          }
++
+           if [ ! -d patches/inbox ] || [ ! -d patches/applied ]; then
+             mkdir -p patches/inbox patches/applied
+             touch patches/inbox/.gitkeep patches/applied/.gitkeep
+             git add patches/inbox/.gitkeep patches/applied/.gitkeep
+             git commit -m "Set up patch inbox"
+-            git push
++            push_with_rebase
+             echo "Created patches/inbox/ and patches/applied/. Drop a .patch file in the inbox to apply it." | tee -a "$GITHUB_STEP_SUMMARY"
+             echo "applied=0" >> "$GITHUB_OUTPUT"
+             exit 0
+@@ -107,7 +135,7 @@ jobs:
+             echo "::endgroup::"
+           done
+           rm -f apply.err
+-          git push
++          push_with_rebase
+           echo "applied=$n" >> "$GITHUB_OUTPUT"
+ 
+       # The commits above were pushed by a token; if it was the default
+diff --git a/.github/workflows/claude-book.yml b/.github/workflows/claude-book.yml
+index a121a5f..6f202b4 100644
+--- a/.github/workflows/claude-book.yml
++++ b/.github/workflows/claude-book.yml
+@@ -148,7 +148,7 @@ jobs:
+           # --dangerously-skip-permissions: no human to approve the routine's
+           # generator runs; the agent never pushes (the step below does), so an
+           # errant action can at most dirty the ephemeral runner.
+-          claude_args: "--max-turns 80 --model ${{ inputs.model || 'claude-opus-5-5' }} --dangerously-skip-permissions"
++          claude_args: "--max-turns 80 --model ${{ inputs.model || 'claude-opus-5-6' }} --dangerously-skip-permissions"
+           show_full_output: true
+           prompt: |
+             You are running the autonomous-agent BOOK pass for this repository.
+diff --git a/.github/workflows/claude-derive.yml b/.github/workflows/claude-derive.yml
+index 314e00c..585e0f1 100644
+--- a/.github/workflows/claude-derive.yml
++++ b/.github/workflows/claude-derive.yml
+@@ -118,7 +118,7 @@ jobs:
+           # negligible at this cadence. --dangerously-skip-permissions: no human
+           # to approve the routine's curls; safe here — the runner is ephemeral
+           # and contents:read means it cannot push even if it tried.
+-          claude_args: "--max-turns 80 --model ${{ inputs.model || 'claude-opus-4-8' }} --dangerously-skip-permissions"
++          claude_args: "--max-turns 80 --model ${{ inputs.model || 'claude-opus-5-6' }} --dangerously-skip-permissions"
+           # Temporary: surface the agent's full output while verifying end-to-end
+           # (also how the Worker's run_result reads the closing summary).
+           show_full_output: true
+diff --git a/.github/workflows/claude-run.yml b/.github/workflows/claude-run.yml
+index cdc50eb..6cfe49a 100644
+--- a/.github/workflows/claude-run.yml
++++ b/.github/workflows/claude-run.yml
+@@ -132,7 +132,7 @@ jobs:
+           #   human to approve npm/git/gh commands. Safe here: ephemeral
+           #   sandboxed runner, work lands via branch + PR, never on main
+           #   directly, and the routine's own constraints bound behavior.
+-          claude_args: "--max-turns 150 --model ${{ inputs.model || 'claude-opus-5' }} --dangerously-skip-permissions"
++          claude_args: "--max-turns 150 --model ${{ inputs.model || 'claude-opus-5-6' }} --dangerously-skip-permissions"
+           # Temporary: surface the agent's full output while we verify a real
+           # task run end-to-end. Remove once it's landing PRs cleanly.
+           show_full_output: true
+diff --git a/.github/workflows/claude-triage.yml b/.github/workflows/claude-triage.yml
+index 88af8f5..01d0e20 100644
+--- a/.github/workflows/claude-triage.yml
++++ b/.github/workflows/claude-triage.yml
+@@ -178,7 +178,7 @@ jobs:
+           # structurally unreachable rather than merely discouraged by the prompt.
+           # Do not re-add Task here without also re-reading the "You are the only
+           # actor" section of .claude/triage.md.
+-          claude_args: "--max-turns 80 --model ${{ inputs.model || 'claude-sonnet-5' }} --dangerously-skip-permissions --allowedTools Read,Grep,Glob,Bash"
++          claude_args: "--max-turns 80 --model ${{ inputs.model || 'claude-sonnet-5-6' }} --dangerously-skip-permissions --allowedTools Read,Grep,Glob,Bash"
+           # Temporary: surface the agent's full output while verifying the sweep
+           # end-to-end (also how the Worker's run_result reads the closing summary).
+           show_full_output: true
