@@ -148,7 +148,7 @@ jobs:
           # --dangerously-skip-permissions: no human to approve the routine's
           # generator runs; the agent never pushes (the step below does), so an
           # errant action can at most dirty the ephemeral runner.
-          claude_args: "--max-turns 80 --model ${{ inputs.model || 'claude-opus-5-5' }} --dangerously-skip-permissions"
+          claude_args: "--max-turns 80 --model ${{ inputs.model || 'claude-opus-5-6' }} --dangerously-skip-permissions"
           show_full_output: true
           prompt: |
             You are running the autonomous-agent BOOK pass for this repository.

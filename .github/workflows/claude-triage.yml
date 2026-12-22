@@ -178,7 +178,7 @@ jobs:
           # structurally unreachable rather than merely discouraged by the prompt.
           # Do not re-add Task here without also re-reading the "You are the only
           # actor" section of .claude/triage.md.
-          claude_args: "--max-turns 80 --model ${{ inputs.model || 'claude-sonnet-5' }} --dangerously-skip-permissions --allowedTools Read,Grep,Glob,Bash"
+          claude_args: "--max-turns 80 --model ${{ inputs.model || 'claude-sonnet-5-6' }} --dangerously-skip-permissions --allowedTools Read,Grep,Glob,Bash"
           # Temporary: surface the agent's full output while verifying the sweep
           # end-to-end (also how the Worker's run_result reads the closing summary).
           show_full_output: true
