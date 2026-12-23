@@ -185,6 +185,27 @@ jobs:
       # is a deliberate act, not a default. Graduation path if 3P models prove
       # undisciplined: move merging out of the routine into a gated workflow
       # step entirely.
+      # The routine renders from its working directory, so on a repo whose
+      # project lives in a subfolder the shots land in <subfolder>/.verify/,
+      # while the two steps below look at .verify/ in the repo root — there they
+      # were skipped on every run. Bring the folder to the root first. always()
+      # for the same reason as the upload; never fails the run.
+      - name: Collect visual verification folder
+        if: always()
+        continue-on-error: true
+        run: |
+          if ls .verify/*.png >/dev/null 2>&1; then
+            echo ".verify/ is at the repo root — nothing to move."
+            exit 0
+          fi
+          found=$(find . -mindepth 2 \( -name node_modules -o -name .git \) -prune -o -type d -name .verify -print | head -n 1)
+          if [ -z "$found" ]; then
+            echo "No .verify/ folder in the checkout — visual verification did not run."
+            exit 0
+          fi
+          mkdir -p .verify
+          cp -R "$found"/. .verify/
+          echo "Copied $found to .verify/ ($(ls .verify | wc -l) files)."
       # The screenshots the routine looked at, attached to the run so the human
       # reviewing the PR can look too. Present only when <visual_verification>
       # was triggered; always() so a run that aborted after rendering still
@@ -195,6 +216,10 @@ jobs:
         with:
           name: verify-screenshots
           path: .verify/
+          # .verify is a dot-folder, and upload-artifact v4.4+ leaves hidden
+          # files out unless told otherwise — without this the artifact is
+          # silently empty (if-no-files-found: ignore).
+          include-hidden-files: true
           retention-days: 14
           if-no-files-found: ignore
       # The same screenshots, into the app: PNGs go straight to the `verify`
@@ -229,12 +254,29 @@ jobs:
           fi
           PREFIX="${REPO}/${CORRELATION_ID}"
           BASE="${SUPABASE_URL%/}"
+          # Shots the agent rendered with its own script (a state render-check
+          # cannot reach, such as an app behind a sign-in) are PNGs with no
+          # manifest entry, and the Worker indexes manifest.shots only. Give
+          # each a bare entry so the run sheet shows it too; render-check's own
+          # shots keep their place at the front.
+          ( cd .verify && for f in *.png; do if [ -e "$f" ]; then printf '%s\n' "$f"; fi; done ) | jq -R . | jq -s . > /tmp/verify-pngs.json
+          jq --slurpfile pngs /tmp/verify-pngs.json '
+            (.shots // []) as $shots
+            | ($shots | map((.file // "") | split("/") | last)) as $known
+            | .shots = $shots + [ $pngs[0][] | select(. as $f | ($known | index($f)) == null)
+                | { file: ., viewport: ((capture("(?<v>[0-9]+x[0-9]+)").v) // ""), route: "",
+                    steps: [ { kind: "extra", target: sub("\\.png$"; "") } ], stepsOk: true } ]
+          ' .verify/manifest.json > /tmp/verify-manifest.json 2>/dev/null \
+            || cp .verify/manifest.json /tmp/verify-manifest.json
+          # Upload in manifest order, so the 16 the Worker indexes are the 16 in
+          # the bucket.
+          jq -r '(.shots // [])[].file | split("/") | last' /tmp/verify-manifest.json > /tmp/verify-files.txt 2>/dev/null || : > /tmp/verify-files.txt
           n=0
-          for f in .verify/*.png; do
-            [ -e "$f" ] || continue
+          while IFS= read -r name; do
+            f=".verify/${name}"
+            [ -n "$name" ] && [ -e "$f" ] || continue
             n=$((n + 1))
             if [ "$n" -gt 16 ]; then echo "More than 16 shots — the rest stay in the artifact only."; break; fi
-            name=$(basename "$f")
             if curl -sS -f --max-time 60 -X POST "${BASE}/storage/v1/object/verify/${PREFIX}/${name}" \
                  -H "Authorization: Bearer ${SUPABASE_KEY}" -H "apikey: ${SUPABASE_KEY}" \
                  -H "Content-Type: image/png" -H "x-upsert: true" \
@@ -243,7 +285,7 @@ jobs:
             else
               echo "  upload FAILED for ${name} — the app will show a broken thumbnail for this shot"
             fi
-          done
+          done < /tmp/verify-files.txt
           [ "$n" -gt 0 ] || { echo "manifest.json present but no PNGs — nothing to publish."; exit 0; }
           # The verdict is the agent's; a run that aborted mid-verification may
           # not have written one, and the index is still worth having.
@@ -254,7 +296,7 @@ jobs:
             echo "No usable .verify/verdict.json — publishing the shots without a verdict."
           fi
           jq -n --arg repo "$REPO" --arg cid "$CORRELATION_ID" --arg prefix "$PREFIX" --argjson run_id "$RUN_ID" \
-             --slurpfile manifest .verify/manifest.json --slurpfile verdict /tmp/verdict.json \
+             --slurpfile manifest /tmp/verify-manifest.json --slurpfile verdict /tmp/verdict.json \
              '{verify_result: true, repo: $repo, correlation_id: $cid, prefix: $prefix, run_id: $run_id, manifest: $manifest[0], verdict: $verdict[0]}' \
              > /tmp/verify-payload.json
           curl -sS --max-time 30 -X POST "$INJECTOR_URL" \
