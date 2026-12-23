@@ -15,7 +15,8 @@ run-name: Onboard ${{ inputs.target_repo }}${{ inputs.refresh != 'none' && forma
 # Actions, on THIS repo):
 #   ONBOARD_PAT                 fine-grained PAT with access to all target repos,
 #                               Repository permissions: Contents RW, Actions RW,
-#                               Pages RW, Secrets RW, Administration RW (workflow
+#                               Pages RW, Secrets RW, Variables RW (CI_RUNNER on
+#                               ios targets), Administration RW (workflow
 #                               permissions), Metadata R. Used as GH_TOKEN and to
 #                               clone/push the target.
 #   CLAUDE_CODE_OAUTH_TOKEN     Anthropic subscription token, propagated to the target.
@@ -35,9 +36,9 @@ run-name: Onboard ${{ inputs.target_repo }}${{ inputs.refresh != 'none' && forma
 # template-* repos, and needs ONBOARD_PAT to be allowed to create repositories:
 # "All repositories" access with Administration read and write.
 #
-# An ios target also gets the repository VARIABLE CI_RUNNER, which needs
-# ONBOARD_PAT to carry "Variables: read and write"; without it onboard.sh
-# prints the one manual step instead.
+# An ios target also gets the repository VARIABLE CI_RUNNER, which is what
+# "Variables RW" above is for; without it onboard.sh prints the one manual
+# step and a warning on the run, and the run stays green.
 
 on:
   workflow_dispatch:

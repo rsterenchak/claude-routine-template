@@ -1872,11 +1872,21 @@ if [ "$USE_GH" = "true" ]; then
       # claude-run.yml, test.yml and testflight.yml all read CI_RUNNER. Without
       # it claude-run.yml falls back to ubuntu-latest, where xcodebuild does not
       # exist, so every run would fail at its test step.
-      if gh variable set CI_RUNNER --repo "$REPO_FOR_GH" --body "$IOS_RUNNER_VAL" >/dev/null 2>&1; then
+      # gh's own message is kept and printed. A token without "Variables: read
+      # and write" is the usual cause, but that is a guess from here, and a
+      # wrong guess sends the reader to fix the wrong thing.
+      if runner_err="$(gh variable set CI_RUNNER --repo "$REPO_FOR_GH" --body "$IOS_RUNNER_VAL" 2>&1 >/dev/null)"; then
         echo "  ${c_grn}set${c_rst}    CI_RUNNER variable: $IOS_RUNNER_VAL (the macOS runner the workflows use)"
         GH_RUNNER_DONE=true
       else
-        echo "  ${c_red}FAILED${c_rst} couldn't set the CI_RUNNER variable (the token needs Variables: read and write; or add it manually — see the step below)"
+        echo "  ${c_red}FAILED${c_rst} couldn't set the CI_RUNNER variable (the token most likely lacks Variables: read and write; or add it manually — see the step below)"
+        echo "         gh said: $(printf '%s' "$runner_err" | head -n 1)"
+        # The run stays green, because everything else is done and the variable
+        # may already be there (this token cannot read it either). An annotation
+        # puts the one open step on the run's own page instead of deep in its log.
+        if [ -n "${GITHUB_ACTIONS:-}" ]; then
+          echo "::warning title=CI_RUNNER not set by onboarding::Could not set the repository variable CI_RUNNER on $REPO_FOR_GH. Unless it is already there, Claude runs build on ubuntu-latest and fail at their test step. Add Variables: read and write to ONBOARD_PAT, or add CI_RUNNER = $IOS_RUNNER_VAL by hand."
+        fi
       fi
       # One App Store Connect API key signs and uploads every app on the
       # account, so it is the same three values each time (or carried from the
@@ -2251,7 +2261,8 @@ if [ "$SHAPE" = "ios" ]; then
   if [ "${GH_RUNNER_DONE:-false}" = "true" ]; then
     echo "  3e. ${c_grn}[DONE via gh CLI ✓]${c_rst} CI_RUNNER variable set to $IOS_RUNNER_VAL."
   else
-    echo "  3e. ${c_yel}Needed:${c_rst} add the repository VARIABLE CI_RUNNER = $IOS_RUNNER_VAL"
+    echo "  3e. ${c_yel}Needed, unless it is already there:${c_rst} the repository VARIABLE CI_RUNNER = $IOS_RUNNER_VAL"
+    echo "       (this run could not set it, and so could not check it either)"
     echo "       Settings -> Secrets and variables -> Actions -> Variables"
     echo "       claude-run.yml builds on ubuntu-latest without it, where Xcode does not exist."
   fi
