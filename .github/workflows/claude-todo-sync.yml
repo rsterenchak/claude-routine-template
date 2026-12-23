@@ -1,0 +1,79 @@
+name: Todo sync
+
+# Gives a TODO.md entry that was committed straight to the repo the todo the app
+# would have made for it. The Worker's inject only appends to TODO.md; the todo
+# itself is a Supabase row the PWA writes. So an entry committed from outside
+# the PWA (a Claude chat pushing through GitHub) lands in the file with no todo
+# unless something creates one — this does, with the Supabase secrets the repo
+# already has for claude-triage.yml, so the committer needs no credential.
+#
+# It runs only when asked:
+#   - a push to main whose commit message carries the trailer
+#       Todo-Sync: create
+#     (optionally `Todo-Project: <project name>` when more than one project
+#     routes to this repo). The PWA's own inject commits carry no trailer and
+#     are skipped at the job `if`, so they can never be double-handled.
+#   - Run workflow, with an entry id — the retry path after a failed run, and
+#     with dry_run a safe way to see what would be written.
+#
+# Idempotent: an entry whose id is already on a todo is left alone. The job goes
+# red when an entry could not be given a todo (no routed project, an insert the
+# database refused), so file-and-app drift is visible in Actions rather than
+# silent. All logic lives in .github/scripts/todo-sync.cjs.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '**.md'
+  workflow_dispatch:
+    inputs:
+      entry_id:
+        description: "the uuid inside the entry's id marker comment"
+        type: string
+        required: true
+      project:
+        description: "project name to put the todo in (empty = the first project routed to this repo)"
+        type: string
+        required: false
+      dry_run:
+        description: report what would be created without writing
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  # One at a time, so two quick pushes cannot both decide an entry has no todo.
+  group: todo-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.event_name == 'workflow_dispatch' || contains(toJSON(github.event.commits.*.message), 'Todo-Sync:')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      # The script diffs the backlog file against the pre-push commit to find
+      # what the push added. The checkout is shallow, so fetch that one commit;
+      # if it is unavailable the script refuses to guess and fails with the
+      # manual-run hint.
+      - name: Fetch the pre-push commit
+        if: github.event_name == 'push'
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: git fetch --no-tags --depth=1 origin "$BEFORE_SHA" || true
+      - name: Create missing todos
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          BEFORE_SHA: ${{ github.event.before }}
+          # Passed through env, never interpolated into the script: commit
+          # messages are free text.
+          COMMIT_MESSAGES: ${{ toJSON(github.event.commits.*.message) }}
+          ENTRY_ID: ${{ inputs.entry_id }}
+          PROJECT_NAME: ${{ inputs.project }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: node .github/scripts/todo-sync.cjs

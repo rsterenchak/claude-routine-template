@@ -83,6 +83,8 @@ CHROME=(
   ".claude/project-derive.md|.claude/project-derive.md"
   ".github/workflows/claude-run.yml|.github/workflows/claude-run.yml"
   ".github/workflows/claude-triage.yml|.github/workflows/claude-triage.yml"
+  ".github/workflows/claude-todo-sync.yml|.github/workflows/claude-todo-sync.yml"
+  ".github/scripts/todo-sync.cjs|.github/scripts/todo-sync.cjs"
   ".github/workflows/claude-derive.yml|.github/workflows/claude-derive.yml"
   ".github/workflows/claude-scan.yml|.github/workflows/claude-scan.yml"
   ".github/workflows/claude-complexity-scan.yml|.github/workflows/claude-complexity-scan.yml"
