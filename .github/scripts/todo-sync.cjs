@@ -19,7 +19,10 @@
 //
 // The row mirrors what listLogic.addEntryTodo + toTodoRowPayload write for a
 // chat-shipped entry: title from the headline, description = the entry as it
-// sits in the file (marker and all), entry_id set, everything else default.
+// sits in the file (marker and all), entry_id set, everything else default —
+// except `status`, which starts `in_progress` the way a pasted entry does
+// (entryParse.commitEntryToActiveProject): an entry describes work that is
+// already under way, so its todo should not read as plain ACTIVE.
 // A todo that already carries the entry_id is left alone, so a re-run is a no-op.
 //
 // Repo-agnostic: the repo comes from GITHUB_REPOSITORY and the backlog path and
@@ -124,7 +127,8 @@ function pickProject(projects, wantedName) {
 }
 
 // The `todos` row for an entry — the shape toTodoRowPayload produces for a fresh
-// addEntryTodo item (priority 1, position 0, active, not completed).
+// addEntryTodo item (priority 1, position 0, not completed), with the status
+// set to in_progress instead of the factory's 'active' default.
 function buildTodoRow(entry, projectId, id) {
     return {
         id: id || randomUUID(),
@@ -135,7 +139,7 @@ function buildTodoRow(entry, projectId, id) {
         priority: '1',
         position: 0,
         completed: false,
-        status: 'active',
+        status: 'in_progress',
         recurrence: null,
         entry_id: entry.id,
     };
