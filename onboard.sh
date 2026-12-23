@@ -59,6 +59,15 @@ UNIVERSAL_FILES=(
   ".claude/triage.md"
   ".github/workflows/claude-run.yml"
   ".github/workflows/claude-triage.yml"
+  # Todo sync: gives a TODO.md entry committed from outside the PWA (a push
+  # carrying a `Todo-Sync: create` trailer) the todo row the app would have
+  # made for it. Shape-agnostic — it runs on ubuntu with the runner's own Node,
+  # reads the repo and backlog path from the inject_targets registry, and uses
+  # the same Supabase secrets as claude-triage.yml. The script lives under
+  # .github/ (not scripts/) so it lands at one fixed path in every shape and is
+  # never WORKING_DIR-prefixed (see dest_path_for).
+  ".github/workflows/claude-todo-sync.yml"
+  ".github/scripts/todo-sync.cjs"
 )
 # Node-shape files (build-pipeline + served-from-source): the npm test workflow,
 # the manifest generators, and the on-demand complexity-scan workflow (Node
@@ -1041,7 +1050,7 @@ for f in "${TEMPLATE_FILES[@]}"; do
             fi
             rm -f "$rc_tmp"
           fi ;;
-        */scripts/gen-src-manifest.*|scripts/gen-src-manifest.*|*/scripts/render-check.mjs|scripts/render-check.mjs|scripts/xcode-test.sh|scripts/testflight-upload.sh)
+        */scripts/gen-src-manifest.*|scripts/gen-src-manifest.*|*/scripts/render-check.mjs|scripts/render-check.mjs|scripts/xcode-test.sh|scripts/testflight-upload.sh|.github/scripts/todo-sync.cjs)
           gm_src="${f%%>*}"
           rc_tmp="$(mktemp)"
           gm_canon="$(rc_canon_path_any "$SCRIPT_DIR" "$RAW_BASE" "$gm_src" "$rc_tmp")" || gm_canon=""
@@ -1297,7 +1306,7 @@ for f in "${TEMPLATE_FILES[@]}"; do
             fi
             bf_keep "$bf_canon"; rm -f "$bf_tmp"
           fi ;;
-        */scripts/gen-src-manifest.*|scripts/gen-src-manifest.*|*/scripts/render-check.mjs|scripts/render-check.mjs|scripts/xcode-test.sh|scripts/testflight-upload.sh)
+        */scripts/gen-src-manifest.*|scripts/gen-src-manifest.*|*/scripts/render-check.mjs|scripts/render-check.mjs|scripts/xcode-test.sh|scripts/testflight-upload.sh|.github/scripts/todo-sync.cjs)
           # Verbatim, no placeholders; dest may be WORKING_DIR-prefixed (see
           # dest_path_for) while history is walked at the plain SRC path.
           bf_tmp="$(mktemp)"
