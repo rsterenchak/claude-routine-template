@@ -25,7 +25,9 @@
 #      pre-filled where possible.
 #
 # Requirements: bash, curl, standard unix tools (grep, sed). No npm deps.
-# Network access required (fetches from raw.githubusercontent.com).
+# Network access required (fetches from raw.githubusercontent.com) unless the
+# script runs from a checkout of the template, in which case the scaffold files
+# are copied from that checkout and no second host is involved.
 # For the Codespace auth-fix path: gh CLI (preinstalled in Codespaces).
 #
 # Design decisions (see the conversation that produced this):
@@ -163,6 +165,9 @@ TEMPLATE_FILES=()  # assembled after shape detection
 # later for selective `git add` so the auto-commit-push step never sweeps up
 # files the script didn't author.
 files_created=()
+# Files this run planned to create but could not get (fetch failed). A run
+# with any of these ends non-zero so a half-scaffolded repo never reads as done.
+files_failed=()
 # Backfill bookkeeping (ONBOARD_BACKFILL_STALE): files this run refreshed to
 # the current template (staged for commit alongside files_created), and stale
 # files held back because local edits couldn't be ruled out (reported only).
@@ -263,6 +268,27 @@ else
   fi
 fi
 [ -n "$RC_LIB" ] && . "$RC_LIB"
+# Is this script sitting in a checkout of the template itself? onboard.yml always
+# runs it that way, and a laptop clone does too. Then the scaffold files are
+# already on disk and section 4 copies them instead of downloading each one —
+# a runner that cannot resolve raw.githubusercontent.com for a minute no longer
+# leaves files missing. Both markers must exist: onboard.yml is the control
+# repo's own workflow and is never scaffolded into a target, so a stray copy of
+# onboard.sh dropped into some other project cannot pass for a checkout and
+# have that project's CLAUDE.md or TODO.md copied into the target.
+TEMPLATE_CHECKOUT=""
+if [ -f "$SCRIPT_DIR/scripts/lib/routine-compare.sh" ] && [ -f "$SCRIPT_DIR/.github/workflows/onboard.yml" ]; then
+  TEMPLATE_CHECKOUT="$SCRIPT_DIR"
+fi
+# Retry flags for the download fallback. --retry alone does not retry a failed
+# name lookup; --retry-all-errors does, and is only passed where this curl has it.
+CURL_RETRY=(--retry 3 --retry-delay 2)
+# Captured first, not piped into grep -q: under pipefail an early-exiting grep
+# can fail the pipeline and the flag would be dropped without a word.
+curl_help="$(curl --help all 2>/dev/null || true)"
+case "$curl_help" in
+  *--retry-all-errors*) CURL_RETRY+=(--retry-all-errors) ;;
+esac
 # ─────────────────────────────────────────────────────────────────
 # Helpers
 # ─────────────────────────────────────────────────────────────────
@@ -1365,13 +1391,26 @@ for f in "${TEMPLATE_FILES[@]}"; do
     continue
   fi
   mkdir -p "$(dirname "$dest")"
-  if curl -fsSL "${RAW_BASE}/${src_rel}" -o "$dest"; then
+  # Local first, the way rc_canon_path_any resolves a canonical copy: from the
+  # template checkout when this script runs inside one, otherwise downloaded.
+  # `cat >` rather than `cp` so the new file gets the same default mode a
+  # download would give it. A failed write must not leave a partial file behind:
+  # the next run would see it, skip it as already existing, and never repair it.
+  got=false
+  if [ -n "$TEMPLATE_CHECKOUT" ] && [ -f "$TEMPLATE_CHECKOUT/$src_rel" ]; then
+    if cat "$TEMPLATE_CHECKOUT/$src_rel" > "$dest"; then got=true; fi
+  elif curl -fsSL "${CURL_RETRY[@]}" "${RAW_BASE}/${src_rel}" -o "$dest"; then
+    got=true
+  fi
+  if [ "$got" = "true" ]; then
     echo "  ${c_grn}created${c_rst} $dest_rel"
     created=$((created+1))
     files_created+=("$dest_rel")
   else
+    rm -f "$dest"
     echo "  ${c_red}FAILED${c_rst}  $dest_rel  (could not fetch from template — check network / template repo)"
     failed=$((failed+1))
+    files_failed+=("$dest_rel")
   fi
 done
 echo
@@ -2065,7 +2104,11 @@ else
   # repo whose registry row was deleted (a plain target delete in the app)
   # still re-registers it instead of silently skipping the step.
   PUSH_OK=true
-  echo "${c_dim}Nothing to commit — scaffold already at origin.${c_rst}"
+  if [ "$failed" -gt 0 ]; then
+    echo "${c_dim}Nothing to commit — no file was created this run ($failed could not be fetched).${c_rst}"
+  else
+    echo "${c_dim}Nothing to commit — scaffold already at origin.${c_rst}"
+  fi
   echo
 fi
 # ─────────────────────────────────────────────────────────────────
@@ -2280,5 +2323,17 @@ if [ "$skipped" -gt 0 ]; then
   echo "      If your repo already has a CLAUDE.md or workflow, merge the template's"
   echo "      content and fill its placeholders by hand."
   echo
+fi
+# A file this run planned to create and could not get is a failed run, not a
+# finished one. Everything that was created is already committed above, so a
+# re-run only has the missing files left to do; exiting non-zero here is what
+# turns the Actions run red and names the reason.
+if [ "$failed" -gt 0 ]; then
+  echo "${c_red}FAILED${c_rst} $failed file(s) could not be fetched from the template and were NOT created:"
+  for rel in "${files_failed[@]}"; do
+    echo "    $rel"
+  done
+  echo "  Run it again — nothing that already exists is overwritten, so a re-run only fills these in."
+  exit 1
 fi
 echo "${c_grn}Done.${c_rst}"
