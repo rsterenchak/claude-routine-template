@@ -240,10 +240,17 @@ jobs:
           set -euo pipefail
           # claude-run.yml is a universal scaffold file (every shape gets it), so
           # its presence on the default branch confirms the commit + push landed.
-          if gh api "repos/${TARGET_REPO}/contents/.github/workflows/claude-run.yml" --jq .name >/dev/null 2>&1; then
+          # Only a 404 means the file is not there. Any other failure (the runner
+          # lost its network, the token was refused) says nothing about the
+          # scaffold, so it is reported as what it is, with gh's own message.
+          if out="$(gh api "repos/${TARGET_REPO}/contents/.github/workflows/claude-run.yml" --jq .name 2>&1)"; then
             echo "claude-run.yml present on ${TARGET_REPO} — onboarding reached origin."
-          else
+          elif printf '%s' "$out" | grep -q 'HTTP 404'; then
             echo "claude-run.yml NOT found on ${TARGET_REPO}; the scaffold did not reach origin. See the onboard log above." >&2
+            exit 1
+          else
+            echo "Could not check ${TARGET_REPO} for claude-run.yml — the GitHub API call itself failed, so this does not show whether the scaffold reached origin:" >&2
+            printf '%s\n' "$out" >&2
             exit 1
           fi
 

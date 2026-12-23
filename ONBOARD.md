@@ -65,7 +65,7 @@ The detection always shows its reasoning and always asks for confirmation, becau
 ## Requirements
 
 - `bash`, `curl`, and standard unix tools (`grep`, `sed`, `find`). Present on any dev machine and in Codespaces.
-- Network access — fetches template files from `raw.githubusercontent.com`.
+- Network access — fetches template files from `raw.githubusercontent.com`. Run from a checkout of this repo (which is how the **Onboard a repo** workflow runs it), it copies them from the checkout instead, so only the standalone download above depends on that host.
 - The template repo must stay **public** (the script uses unauthenticated raw URLs). If you make it private, switch the fetches to authenticated (`gh api` or `curl` with a token).
 
 ## Maintaining the script as the template evolves
@@ -87,7 +87,7 @@ Because the script now *fills* values rather than only suggesting them, **review
 
 ## First real run
 
-The detection, skip-existing, and substitution logic are well-tested; the network fetch should be confirmed once against a throwaway target. Copy a repo to a temp location, run against the copy, and confirm the files land. If you see `FAILED (could not fetch from template)`, either the template constants are wrong or a file in the arrays doesn't exist in the template.
+The detection, skip-existing, and substitution logic are well-tested; the network fetch should be confirmed once against a throwaway target. Copy a repo to a temp location, run against the copy, and confirm the files land. If you see `FAILED (could not fetch from template)`, either the template constants are wrong, a file in the arrays doesn't exist in the template, or the network dropped; the fetch retries three times, and a run that still misses a file lists it and exits non-zero, so run it again.
 
 ## After running
 
