@@ -4,7 +4,8 @@ name: TestFlight
 #
 # When it runs:
 # - after the Test workflow passes on a push to main. A merge that changes only
-#   documentation starts no test, so it uploads nothing.
+#   documentation or the Claude pipeline's own files starts no test (see
+#   paths-ignore in test.yml), so it uploads nothing.
 # - on the first of each month, because a TestFlight build stops opening 90
 #   days after it was uploaded.
 # - by hand, from the Actions tab. Tick "skip_upload" there to build, sign and

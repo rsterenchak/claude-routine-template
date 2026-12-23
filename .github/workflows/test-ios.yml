@@ -2,10 +2,10 @@ name: Test
 # Builds the app and runs its tests on an iPhone simulator.
 #
 # When it runs:
-# - on a push to main that changes something other than documentation. This is
-#   the independent check that main itself builds and passes after a merge. It
-#   gates nothing: the merge has already happened.
-# - on a pull request that changes something other than documentation, unless
+# - on a push to main that changes something other than the files listed under
+#   paths-ignore below. This is the independent check that main itself builds
+#   and passes after a merge. It gates nothing: the merge has already happened.
+# - on a pull request that changes something other than those files, unless
 #   the branch is a Claude run's (claude/...). A Claude run already ran
 #   scripts/xcode-test.sh on that branch before it opened and merged the PR,
 #   and the push to main that follows is tested here.
@@ -15,16 +15,27 @@ name: Test
 # The runner is the repository variable CI_RUNNER, which onboarding sets; it
 # has to be a macOS runner with Xcode. Without the variable it falls back to
 # the label below.
+#
+# paths-ignore lists what cannot change the app or how it is built, tested or
+# uploaded: documentation, and the Claude pipeline's own files, which an
+# onboarding refresh rewrites. A commit that touches only those starts no test,
+# so TestFlight uploads nothing for it. The two lists must stay the same.
 on:
   push:
     branches: [main]
     paths-ignore:
       - '**.md'
       - 'docs/**'
+      - '.claude/**'
+      - '.github/scripts/**'
+      - '.github/workflows/claude-*.yml'
   pull_request:
     paths-ignore:
       - '**.md'
       - 'docs/**'
+      - '.claude/**'
+      - '.github/scripts/**'
+      - '.github/workflows/claude-*.yml'
   schedule:
     - cron: '17 11 * * *'
   workflow_dispatch:
