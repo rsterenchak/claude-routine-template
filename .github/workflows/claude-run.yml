@@ -124,6 +124,11 @@ jobs:
           # Authenticates the gh CLI for the routine's PR-create / auto-merge.
           GH_TOKEN: ${{ github.token }}
         with:
+          # A workflow that dispatches this one with its own token (the Run
+          # trigger) makes github-actions[bot] the actor, and the action refuses
+          # a run started by any bot that is not listed here. Only that one bot
+          # is allowed, never '*'.
+          allowed_bots: 'github-actions[bot]'
           # Subscription auth (Pro/Max) — NOT anthropic_api_key. If an
           # ANTHROPIC_API_KEY is also present in the env it wins and bills API.
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
