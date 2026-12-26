@@ -26,6 +26,10 @@ on:
         description: "'false' = open the PR but do not merge it (third-party proving gate); anything else = merge as always"
         type: string
         default: "true"
+      gate:
+        description: "'report' or 'merge' = the run leaves its PR open and the merge gate judges it (report never merges); 'off' = no gate"
+        type: string
+        default: "off"
 permissions:
   contents: write
   pull-requests: write
@@ -234,7 +238,7 @@ jobs:
             You are running an automated code-development routine for this repository.
             Run mode: ${{ inputs.mode }}
             Target entry id (entry mode only): ${{ inputs.entry_id }}
-            Auto-merge mode: ${{ inputs.auto_merge }} — if this is exactly 'false',
+            Auto-merge mode: ${{ (inputs.gate == 'report' || inputs.gate == 'merge') && 'false' || inputs.auto_merge }} — if this is exactly 'false',
             open the PR as the routine specifies but do NOT merge it and do NOT
             enable auto-merge; a human merges it manually. Every other routine
             step (marker reproduction, gh pr view readback, summary) is unchanged.
@@ -399,7 +403,9 @@ jobs:
             && echo "Worker: $(cat /tmp/verify-reply.json)" \
             || echo "verify_result POST failed (non-fatal) — shots are in the bucket and the artifact."
       - name: Enforce manual-merge gate
-        if: inputs.auto_merge == 'false'
+        # A gated run counts as one: the routine was told not to merge, and the
+        # gate job below is the only thing that may.
+        if: inputs.auto_merge == 'false' || inputs.gate == 'report' || inputs.gate == 'merge'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -445,3 +451,49 @@ jobs:
             else "SCAN NOT PERSISTED: \(.persist_error // .error // "unknown")"
             end
           ' /tmp/scan.json || { echo "Could not read scan response:"; cat /tmp/scan.json; }
+  # The merge gate: merging moved out of the routine into a step that judges
+  # the pull request first. A run started with gate 'report' or 'merge' leaves
+  # its pull request open (the prompt above reads auto-merge as 'false'), and
+  # this job holds that pull request against the written rules in
+  # .github/merge-gate.json: which files may change without a person, how many,
+  # and that its checks are green. It always writes its verdict on the pull
+  # request. Only in 'merge' mode, only past the first runs the rules file
+  # holds back, only on a run not started held, and only when every rule
+  # passes, it merges, deletes the branch and starts the workflows named in the
+  # rules file (a merge made with this token starts none by itself). Otherwise
+  # the pull request stays open and waits for a person.
+  #
+  # Its own job, so the token that may merge and start workflows is never the
+  # routine's. It checks out the commit the run was started on, so the rules,
+  # the entry's File list and the script are the ones on the default branch,
+  # never the run's branch. On a Linux runner whatever CI_RUNNER is.
+  #
+  # continue-on-error: a gate that broke must not turn a finished run red. The
+  # pull request is then simply still open, which is the safe side.
+  gate:
+    needs: run
+    if: ${{ !cancelled() && needs.run.result == 'success' && (inputs.gate == 'report' || inputs.gate == 'merge') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    permissions:
+      contents: write        # merge the pull request and delete its branch
+      pull-requests: write   # write the verdict, label it, ask for a review
+      checks: read           # read the pull request's checks
+      actions: write         # start the after-merge workflows; read this run's start time
+    steps:
+      - uses: actions/checkout@v4
+      - name: Judge the run's pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENTRY_ID: ${{ inputs.entry_id }}
+          GATE: ${{ inputs.gate }}
+          AUTO_MERGE: ${{ inputs.auto_merge }}
+          RUN_ID: ${{ github.run_id }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ ! -f .github/scripts/merge-gate.cjs ] || [ ! -f .github/merge-gate.json ]; then
+            echo "This repo has no merge gate (its script or its rules file is missing). The pull request stays open." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          node .github/scripts/merge-gate.cjs
