@@ -31,11 +31,100 @@ permissions:
   pull-requests: write
   id-token: write   # required: the action authenticates via OIDC
 concurrency:
-  # one run at a time; a second dispatch queues rather than overlapping
+  # One run at a time, and every later dispatch waits its turn. Without
+  # `queue: max` GitHub keeps a single waiting run in a group and cancels it
+  # when another arrives, so a third dispatch would drop the second.
   group: claude-run
   cancel-in-progress: false
+  queue: max
 jobs:
+  # Holds the run until the repo's other workflows have finished: the deploy,
+  # test or upload a merge set off, most often the one before this run. A run
+  # that starts while they are going can merge under them (on an iOS repo a
+  # newer merge cancels the Test still running, so the earlier merge gets no
+  # build of its own). It waits on a Linux runner whatever CI_RUNNER is, so a
+  # Mac is never held just to wait. It never fails the run: when the wait cap
+  # is reached, or GitHub cannot be asked, it says so and lets the run go.
+  wait:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    permissions:
+      actions: read
+    steps:
+      - name: Wait for the repo's other workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          # Longest wait, in minutes, before the run goes ahead anyway.
+          CAP_MINUTES: "40"
+          POLL_SECONDS: "30"
+        run: |
+          set -uo pipefail
+          deadline=$(( $(date +%s) + CAP_MINUTES * 60 ))
+          quiet=0
+          errors=0
+          seen=""
+          waited=""
+          say() { echo "$1"; echo "$1" >> "$GITHUB_STEP_SUMMARY"; }
+          warn() { echo "::warning::$1"; echo "$1" >> "$GITHUB_STEP_SUMMARY"; }
+          while :; do
+            if list=$(gh api "repos/$REPO/actions/runs?per_page=100" 2>/tmp/wait-error); then
+              errors=0
+              # Every unfinished run but this one, another Claude run (it is
+              # behind this one in the claude-run group, so waiting on it would
+              # never end) and the Run trigger (it is what started this run).
+              candidates=$(jq -r --argjson me "$RUN_ID" '
+                .workflow_runs[]
+                | select(.status != "completed" and .id != $me)
+                | select((.path // "") | test("(^|/)claude-run(-trigger)?\\.yml(@|$)") | not)
+                | "\(.id)\t\(.name // "unnamed")"' <<<"$list")
+              # The list can go on calling a run unfinished for minutes after it
+              # ended, so each one is asked itself before it counts.
+              busy=""
+              while IFS=$'\t' read -r id name; do
+                [ -n "$id" ] || continue
+                status=$(gh api "repos/$REPO/actions/runs/$id" --jq .status 2>/dev/null || echo unknown)
+                [ "$status" = "completed" ] || busy="${busy}${name}, "
+              done <<<"$candidates"
+              if [ -z "$busy" ]; then
+                # Twice in a row: a workflow that another one starts (the upload
+                # after Test, the Pages publish after Deploy) shows up a few
+                # seconds after the first one ends.
+                quiet=$((quiet + 1))
+                if [ "$quiet" -ge 2 ]; then
+                  if [ -n "$waited" ]; then say "The repo is quiet. Waited for: ${waited%, }."; else say "Nothing else was running. No wait."; fi
+                  exit 0
+                fi
+              else
+                quiet=0
+                seen="$busy"
+                echo "Waiting for: ${busy%, }"
+                # Every name once, for the closing line.
+                while IFS= read -r name; do
+                  [ -n "$name" ] || continue
+                  case ", $waited" in *", $name, "*) ;; *) waited="${waited}${name}, " ;; esac
+                done <<<"${busy//, /$'\n'}"
+              fi
+            else
+              errors=$((errors + 1))
+              echo "Could not list the repo's runs: $(head -c 300 /tmp/wait-error)"
+              if [ "$errors" -ge 3 ]; then
+                warn "Could not ask GitHub what else is running, three times in a row. Starting without waiting."
+                exit 0
+              fi
+            fi
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              warn "Still running after ${CAP_MINUTES} minutes: ${seen%, }. Starting anyway."
+              exit 0
+            fi
+            # The second look of a quiet pair comes sooner.
+            if [ "$quiet" -ge 1 ]; then sleep 15; else sleep "$POLL_SECONDS"; fi
+          done
   run:
+    needs: wait
+    # A wait job that broke must not cost the run. Cancelling still stops both.
+    if: ${{ !cancelled() }}
     # The repository variable CI_RUNNER picks the runner. Onboarding sets it on a
     # shape that cannot build on Linux (ios needs a Mac with Xcode); every other
     # repo has no such variable and runs on ubuntu-latest.
