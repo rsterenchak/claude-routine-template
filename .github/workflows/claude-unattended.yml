@@ -1,0 +1,73 @@
+name: Unattended runs
+
+# On a timer, starts the next backlog entry a person has marked as fine to run
+# alone (a sub-bullet `- Unattended: yes` on the entry), always through the
+# merge gate, one entry per tick.
+#
+# OFF until switched on. It does nothing unless the repository variable
+# UNATTENDED_RUNS is exactly `on` (Settings → Secrets and variables → Actions →
+# Variables). Unset, or any other value, skips the job on every tick: no
+# runner, no cost. Setting it to anything else, or deleting it, is the off
+# switch. Disabling this workflow in the Actions tab works too.
+#
+# Three more variables, each with a default:
+#   UNATTENDED_DAILY_CAP  most Claude runs a workflow may start in a day (10).
+#                         Runs started through the run trigger count as well.
+#   UNATTENDED_GATE       `merge` lets the gate merge what passes its rules;
+#                         anything else is `report`, which never merges.
+#   UNATTENDED_TZ         the time zone a day is counted in (America/Los_Angeles).
+#
+# It starts nothing while a Claude run is queued or going, while a pull request
+# the gate left open (or any run's pull request) is still open, while the last
+# unattended run has not succeeded, or once the day's cap is reached. An entry
+# is started once, ever: retrying is a person's. All of that is in
+# .github/scripts/unattended.cjs, which calls no model.
+#
+# GitHub may start a scheduled run late, skips them under load, and switches a
+# schedule off after 60 days without repository activity.
+
+on:
+  schedule:
+    # Hourly, away from the top of the hour, when GitHub's queue is longest.
+    - cron: "17 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: say what a tick would start without starting it
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  # To read the repo's Claude runs and to dispatch claude-run.yml.
+  actions: write
+  # To see which pull requests still wait on a person.
+  pull-requests: read
+
+concurrency:
+  # One tick at a time, so two cannot both find the repo free.
+  group: unattended-runs
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    # The off switch. A manual Run always gets as far as the script, which
+    # starts nothing unless the variable is `on` or it is a dry run.
+    if: github.event_name == 'workflow_dispatch' || vars.UNATTENDED_RUNS == 'on'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start the next marked entry
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          UNATTENDED_RUNS: ${{ vars.UNATTENDED_RUNS }}
+          UNATTENDED_DAILY_CAP: ${{ vars.UNATTENDED_DAILY_CAP }}
+          UNATTENDED_GATE: ${{ vars.UNATTENDED_GATE }}
+          TZ_NAME: ${{ vars.UNATTENDED_TZ || 'America/Los_Angeles' }}
+          # A scheduled tick is never a dry run; a manual Run is one unless unticked.
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: node .github/scripts/unattended.cjs
