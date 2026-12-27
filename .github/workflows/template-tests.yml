@@ -1,0 +1,31 @@
+name: Template tests
+# Tests for what this repo ships that can merge or start something by itself:
+# the merge gate's rules and how onboarding hands them out. This repo's own
+# workflow; onboard.sh never copies it into a target.
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/scripts/**'
+      - '.github/workflows/claude-run.yml'
+      - '.github/workflows/test-ios.yml'
+      - '.github/workflows/template-tests.yml'
+      - 'merge-gate-ios.json'
+      - 'onboard.sh'
+      - 'scripts/lib/**'
+      - 'tests/**'
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tests:
+    # A repo made from this template would carry this file, and has no use for it.
+    if: github.repository == 'rsterenchak/claude-routine-template'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: node --test tests/*.test.cjs

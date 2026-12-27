@@ -1,0 +1,100 @@
+{
+  "_about": "What the merge gate may merge without a person in this iPhone app. This is a starting point that merges nothing but tests: list the app's source folders in allowed_roots (such as 'MyApp/MyApp/') once you have read the lists below, and add this app's own files to never. A refresh never changes this file. after_merge_workflows is empty, so an automatic merge uploads nothing; add 'testflight.yml' for a build after each one.",
+  "backlog": "TODO.md",
+  "branch_prefix": "claude/",
+  "label": "merge-gate",
+  "hold_first": 5,
+  "request_review_from": "owner",
+  "visual": {
+    "hold_entries_with_verify_line": true,
+    "files": [
+      "**/*.xcassets/**",
+      "**/*.storyboard",
+      "**/*.xib",
+      "**/*.strings",
+      "**/*.xcstrings",
+      "**/*View.swift",
+      "**/*.svg",
+      "**/*.png",
+      "**/*.html"
+    ]
+  },
+  "content_holds": [
+    {
+      "contains": [
+        "import SwiftUI",
+        "import UIKit",
+        "import RealityKit",
+        "import SceneKit",
+        "import SpriteKit",
+        "import AVFoundation",
+        "import CoreHaptics"
+      ],
+      "reason": "makes something you see, hear or feel"
+    },
+    {
+      "contains": [
+        "@Model",
+        "ModelContainer",
+        "import CoreData",
+        "UserDefaults",
+        "@AppStorage",
+        "FileManager",
+        "SecItem"
+      ],
+      "reason": "reads or writes what is stored on the phone"
+    },
+    {
+      "contains": [
+        "URLSession",
+        "import AuthenticationServices",
+        "import StoreKit"
+      ],
+      "reason": "talks to a server, signs in or sells"
+    }
+  ],
+  "allowed_roots": [],
+  "tests": [
+    "**/*Tests/**"
+  ],
+  "bookkeeping": [],
+  "never": [
+    ".github/**",
+    ".claude/**",
+    "scripts/**",
+    "CLAUDE.md",
+    "project.md",
+    "**/*.xcodeproj/**",
+    "**/*.xcworkspace/**",
+    "**/*.xctestplan",
+    "**/*.entitlements",
+    "**/*.plist",
+    "**/*.xcprivacy",
+    "**/*.xcconfig",
+    "**/*.xcdatamodeld/**",
+    "**/Package.swift",
+    "**/Package.resolved",
+    "**/Podfile",
+    "**/Podfile.lock"
+  ],
+  "limits": {
+    "source_files": 6,
+    "changed_lines": 300
+  },
+  "checks": {
+    "required": [
+      "test"
+    ],
+    "start": "test.yml",
+    "wait_minutes": 50,
+    "main_may_change": [
+      "**.md",
+      "docs/**",
+      ".claude/**",
+      ".github/scripts/**",
+      ".github/workflows/claude-*.yml",
+      ".github/merge-gate.json"
+    ]
+  },
+  "after_merge_workflows": []
+}

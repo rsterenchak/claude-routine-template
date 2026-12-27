@@ -20,6 +20,19 @@
 // to its own gate. The backlog file may change by exactly one line: this
 // entry's own tick.
 //
+// Three more rules are off unless the rules file asks for them:
+//   - `checks.start`: a workflow to start on the pull request's branch, for a
+//     repo whose own checks skip a run's pull request (an iOS repo's Test does,
+//     to save a Mac). Its result is then the one that counts, not the routine's
+//     word that the tests passed. It is started only when nothing else holds
+//     the pull request.
+//   - `checks.main_may_change`: the only files that may have changed on the
+//     default branch since the run branched. Anything else means the tested code
+//     is not the code a merge would make, so the pull request is held.
+//   - `content_holds`: text that holds a changed source file wherever it stands,
+//     before or after the change (a view's `import SwiftUI`, a stored type's
+//     `@Model`), so a file with an unlisted name is still caught.
+//
 // It never fails a run. A pull request it could not judge stays open, which is
 // the safe side, and the reason is in the job summary.
 //
@@ -97,6 +110,16 @@ function normalizeRules(raw) {
         maxSourceFiles: count(limits.source_files),
         maxChangedLines: count(limits.changed_lines),
         requiredChecks: list(checks.required),
+        startCheck: typeof checks.start === 'string' ? checks.start : '',
+        // null is the rule switched off; an empty list allows no change at all.
+        mainMayChange: Array.isArray(checks.main_may_change) ? list(checks.main_may_change) : null,
+        contentHolds: (Array.isArray(r.content_holds) ? r.content_holds : []).map(function (h) {
+            const hold = h && typeof h === 'object' ? h : {};
+            return {
+                contains: list(hold.contains),
+                reason: typeof hold.reason === 'string' && hold.reason ? hold.reason : 'holds something the rules file keeps for a person',
+            };
+        }).filter(function (h) { return h.contains.length > 0; }),
         waitMinutes: typeof checks.wait_minutes === 'number' && checks.wait_minutes > 0 ? checks.wait_minutes : 20,
         afterMerge: list(r.after_merge_workflows),
     };
@@ -240,6 +263,23 @@ function judgeChange(entryBlock, files, rawRules) {
     };
 }
 
+// Why a source file's text holds the pull request, or '' when it does not.
+function contentProblem(text, rules) {
+    const found = rules.contentHolds.filter(function (h) {
+        return h.contains.some(function (c) { return String(text || '').indexOf(c) !== -1; });
+    })[0];
+    return found ? found.reason : '';
+}
+
+// The check runs without the required ones that were skipped. A repo that
+// names a workflow to start has a check of the same name that skips a run's
+// pull request, and that one says nothing about the code.
+function withoutSkipped(checkRuns, required) {
+    return (Array.isArray(checkRuns) ? checkRuns : []).filter(function (r) {
+        return !(r && r.conclusion === 'skipped' && (required || []).indexOf(r.name) !== -1);
+    });
+}
+
 // Where a commit's checks stand against the required ones: 'green', 'failed',
 // 'pending' (something is still running, or a required check has not shown
 // up yet) with the names that decide it.
@@ -316,6 +356,9 @@ function buildComment(v) {
     if (v.started && v.started.length) {
         lines.push('');
         lines.push('Started after the merge: ' + v.started.join(', ') + '.');
+    } else if (v.action === 'merge' && v.startsNothing) {
+        lines.push('');
+        lines.push('Nothing was started after the merge, so this change is in no new build yet.');
     }
     return lines.join('\n');
 }
@@ -390,12 +433,71 @@ async function waitForChecks(deps, repo, sha, rules) {
         const runs = await listAll(deps, '/repos/' + repo + '/commits/' + sha + '/check-runs',
             function (d) { return d && d.check_runs; }, 3);
         if (runs) {
-            last = checksState(runs, rules.requiredChecks);
+            last = checksState(rules.startCheck ? withoutSkipped(runs, rules.requiredChecks) : runs, rules.requiredChecks);
             if (last.state !== 'pending') return last;
         }
         if (deps.now() >= deadline) return last;
         await deps.sleep(20000);
     }
+}
+
+// Start the rules file's check workflow on the pull request's branch, unless
+// the required checks are already there. Returns '' or why it could not.
+async function startCheckWorkflow(deps, repo, head, rules) {
+    const runs = await listAll(deps, '/repos/' + repo + '/commits/' + head.sha + '/check-runs',
+        function (d) { return d && d.check_runs; }, 3);
+    if (!runs) return 'its checks could not be read';
+    const there = withoutSkipped(runs, rules.requiredChecks).map(function (r) { return r && r.name; });
+    if (rules.requiredChecks.every(function (n) { return there.indexOf(n) !== -1; })) return '';
+    const res = await github(deps, 'POST', '/repos/' + repo + '/actions/workflows/' + encodeURIComponent(rules.startCheck) + '/dispatches', { ref: head.ref });
+    // 204 on github.com today; 200 when the answer carries the new run's id.
+    if (res.status !== 204 && res.status !== 200) return rules.startCheck + ' could not be started on its branch (' + res.status + ')';
+    return '';
+}
+
+// Hold a pull request's changed source files against `content_holds`, each as
+// it was on the commit the run started on and as the run left it.
+async function contentReasons(deps, repo, sha, files, rules) {
+    const out = [];
+    for (let i = 0; i < files.length; i++) {
+        const f = files[i] || {};
+        const path = String(f.filename || '');
+        if (!path || f.status === 'removed' || fileKind(path, rules) !== 'source') continue;
+        // Held already, whatever is in it.
+        if (matchesAny(path, rules.never) || matchesAny(path, rules.visualFiles)) continue;
+        let before = '';
+        if (f.status !== 'added') {
+            try { before = deps.readFile(path); } catch (_) { before = null; }
+        }
+        const res = await github(deps, 'GET', '/repos/' + repo + '/contents/' + path.split('/').map(encodeURIComponent).join('/') + '?ref=' + sha);
+        const after = res.status === 200 && res.data && res.data.encoding === 'base64' && typeof res.data.content === 'string'
+            ? Buffer.from(res.data.content, 'base64').toString('utf8') : null;
+        if (before === null || after === null) {
+            out.push('`' + path + '` could not be read to check what is in it');
+            continue;
+        }
+        const problem = contentProblem(before, rules) || contentProblem(after, rules);
+        if (problem) out.push('`' + path + '` ' + problem);
+    }
+    return out;
+}
+
+// Whether the default branch has moved, since the run branched, in a file that
+// could change what was tested. Returns '' or the reason to hold.
+async function mainMovedProblem(deps, repo, sha, defaultBranch, rules) {
+    const res = await github(deps, 'GET', '/repos/' + repo + '/compare/' + sha + '...' + encodeURIComponent(defaultBranch) + '?per_page=100');
+    if (res.status !== 200 || !res.data || typeof res.data.ahead_by !== 'number') {
+        return 'whether ' + defaultBranch + ' moved while it ran could not be read';
+    }
+    if (res.data.ahead_by === 0) return '';
+    const files = Array.isArray(res.data.files) ? res.data.files : null;
+    // GitHub lists at most 300 files here, so a full list may be a cut one.
+    if (!files || files.length >= 300) return defaultBranch + ' moved while it ran, by more than could be read';
+    const other = files.filter(function (f) {
+        return !matchesAny(String(f.filename || ''), rules.mainMayChange)
+            || (f.previous_filename && !matchesAny(String(f.previous_filename), rules.mainMayChange));
+    })[0];
+    return other ? defaultBranch + ' changed `' + other.filename + '` while it ran, so what was tested is not what would be merged' : '';
 }
 
 // The pull request, asked again until GitHub has worked out whether it can
@@ -500,11 +602,28 @@ async function run(deps) {
         const judged = judgeChange(entry.block, files, rules);
         judged.reasons.forEach(function (r) { reasons.push(r); });
         facts = judged.facts;
+        if (rules.contentHolds.length) {
+            (await contentReasons(deps, repo, head.sha, files, rules)).forEach(function (r) { reasons.push(r); });
+        }
     }
 
-    const checks = await waitForChecks(deps, repo, head.sha, rules);
+    // A check this job has to start costs a runner, so it is not spent on a
+    // pull request a person will look at anyway.
+    let startProblem = '';
+    const spared = !!rules.startCheck && reasons.length > 0;
+    if (rules.startCheck && rules.requiredChecks.length && !spared) {
+        startProblem = await startCheckWorkflow(deps, repo, head, rules);
+    }
+    const checks = spared || startProblem
+        ? { state: 'unread', names: [] }
+        : await waitForChecks(deps, repo, head.sha, rules);
     let checksLine = 'green';
-    if (!rules.requiredChecks.length) {
+    if (spared) {
+        checksLine = 'not started, because it is held anyway';
+    } else if (startProblem) {
+        checksLine = 'not started';
+        reasons.push(startProblem);
+    } else if (!rules.requiredChecks.length) {
         checksLine = 'none required by the rules file';
         reasons.push('the rules file names no check that must pass');
     } else if (checks.state === 'failed') {
@@ -513,6 +632,11 @@ async function run(deps) {
     } else if (checks.state === 'pending') {
         checksLine = 'not finished after ' + rules.waitMinutes + ' minutes (' + checks.names.join(', ') + ')';
         reasons.push('its checks had not finished after ' + rules.waitMinutes + ' minutes: ' + checks.names.join(', '));
+    }
+
+    if (rules.mainMayChange && !reasons.length) {
+        const moved = await mainMovedProblem(deps, repo, head.sha, defaultBranch, rules);
+        if (moved) reasons.push(moved);
     }
 
     const pr = await readMergeable(deps, repo, number);
@@ -572,6 +696,7 @@ async function run(deps) {
         judgedBefore: judgedBefore,
         holdFirst: rules.holdFirst,
         started: started,
+        startsNothing: !rules.afterMerge.length,
     });
     const said = await github(deps, 'POST', '/repos/' + repo + '/issues/' + number + '/comments', { body: body });
     if (said.status !== 201) notice('warning', 'The verdict could not be written on the pull request (' + said.status + ').');
@@ -614,6 +739,7 @@ module.exports = {
     backlogChangeProblem,
     fileKind,
     judgeChange,
+    contentProblem,
     checksState,
     decide,
     buildComment,

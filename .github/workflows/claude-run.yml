@@ -474,13 +474,15 @@ jobs:
     needs: run
     if: ${{ !cancelled() && needs.run.result == 'success' && (inputs.gate == 'report' || inputs.gate == 'merge') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Longer than any wait a rules file asks for: an iOS repo's gate starts its
+    # tests itself and waits for a Mac to run them (checks.wait_minutes, 50).
+    timeout-minutes: 70
     continue-on-error: true
     permissions:
       contents: write        # merge the pull request and delete its branch
       pull-requests: write   # write the verdict, label it, ask for a review
       checks: read           # read the pull request's checks
-      actions: write         # start the after-merge workflows; read this run's start time
+      actions: write         # start a check or an after-merge workflow; read this run's start time
     steps:
       - uses: actions/checkout@v4
       - name: Judge the run's pull request
