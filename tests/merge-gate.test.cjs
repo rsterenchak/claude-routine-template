@@ -164,6 +164,55 @@ describe('checks.start', function () {
     });
 });
 
+describe('a rules file that lets visual changes through', function () {
+    const VIEW = 'App/App/DayView.swift';
+    const DRAWS = 'import SwiftUI\n\nstruct DayView: View {}\n';
+    const OPEN = Object.assign({}, IOS, {
+        visual: Object.assign({}, IOS.visual, {
+            hold_entries_with_verify_line: false, hold_files: false, skip_limits: true,
+        }),
+        // An app that lets its screens merge also stops holding what draws them.
+        content_holds: IOS.content_holds.slice(1),
+    });
+    const entry = function (file, extra) { return TITLE + '\n  - File: `' + file + '`' + (extra || ''); };
+    const change = function (file, lines) { return { filename: file, status: 'modified', additions: lines, deletions: 0 }; };
+    const reasons = function (block, file, lines, rules) { return gate.judgeChange(block, [change(file, lines), TICK], rules).reasons; };
+
+    it('passes a visual entry of any size', function () {
+        assert.deepEqual(reasons(entry(VIEW), VIEW, 900, OPEN), []);
+        assert.deepEqual(reasons(entry(SRC, '\n  - Verify: 390x844'), SRC, 900, OPEN), []);
+    });
+    it('keeps the size limits on an entry that is not visual', function () {
+        assert.deepEqual(reasons(entry(SRC), SRC, 900, OPEN), ['900 lines change outside tests, and the limit is 300']);
+    });
+    it('goes by the file the entry named, not by what the run changed', function () {
+        const files = [change(SRC, 900), change(VIEW, 1), TICK];
+        assert.deepEqual(gate.judgeChange(entry(SRC), files, OPEN).reasons, [
+            '`' + VIEW + '` is not a file the entry named',
+            '900 lines change outside tests, and the limit is 300',
+        ]);
+    });
+    it('merges a visual file, and still reads it for stored data', async function () {
+        const rules = Object.assign({}, OPEN, { visual: Object.assign({}, OPEN.visual, { files: [SRC] }) });
+        const big = [change(SRC, 900), TICK];
+        const passes = await judge({ base: DRAWS, head: DRAWS, files: big }, rules);
+        assert.equal(passes.merged, true);
+        assert.match(passes.said, /over the size limit, which does not hold an entry about something you look at/);
+        const stores = await judge({ base: DRAWS, head: DRAWS + '// UserDefaults\n', files: big }, rules);
+        assert.equal(stores.merged, false);
+        assert.match(stores.said, /reads or writes what is stored on the phone/);
+    });
+    it('holds all of it when the rules file leaves the settings out', function () {
+        assert.deepEqual(reasons(entry(VIEW), VIEW, 900, IOS), [
+            '`' + VIEW + '` is a file you look at',
+        ]);
+        assert.deepEqual(reasons(entry(SRC, '\n  - Verify: 390x844'), SRC, 900, IOS), [
+            'the entry has a Verify line, so it changes something you look at',
+            '900 lines change outside tests, and the limit is 300',
+        ]);
+    });
+});
+
 describe('content_holds', function () {
     it('holds a file that draws, whatever its name', async function () {
         const r = await judge({ head: 'import SwiftUI\n' });
