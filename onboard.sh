@@ -70,6 +70,18 @@ UNIVERSAL_FILES=(
   # never WORKING_DIR-prefixed (see dest_path_for).
   ".github/workflows/claude-todo-sync.yml"
   ".github/scripts/todo-sync.cjs"
+  # Unattended runs, all of it off until switched on. The timer does nothing
+  # unless the repository variable UNATTENDED_RUNS is `on`, the trigger acts only
+  # on a commit that asks for a run, and the gate judges only a run started with
+  # it. The scripts sit beside todo-sync.cjs, which they load, and are managed
+  # copies like it. What the gate may merge is the repo's own file,
+  # .github/merge-gate.json: see IOS_FILES for the one starter there is. A repo
+  # without that file never has anything merged by the gate.
+  ".github/workflows/claude-unattended.yml"
+  ".github/workflows/claude-run-trigger.yml"
+  ".github/scripts/unattended.cjs"
+  ".github/scripts/run-trigger.cjs"
+  ".github/scripts/merge-gate.cjs"
 )
 # Node-shape files (build-pipeline + served-from-source): the npm test workflow,
 # the manifest generators, and the on-demand complexity-scan workflow (Node
@@ -128,12 +140,17 @@ MAUI_FILES=( ".github/workflows/test-maui.yml>.github/workflows/test.yml" )
 # the one authored file that holds the app's own values, written once and never
 # overwritten. The template stores it at the root as ios-config.sh, so it is
 # never mistaken for a script the template repo itself runs.
+# .github/merge-gate.json is authored too: the merge gate's rules for this app,
+# written once from a starter that merges nothing but tests until the app's
+# source folders are listed in it. No refresh level touches it (neither the
+# stale report nor the backfill has a case for it), so a repo's rules stay its own.
 IOS_FILES=(
   ".github/workflows/test-ios.yml>.github/workflows/test.yml"
   ".github/workflows/testflight.yml"
   "scripts/xcode-test.sh"
   "scripts/testflight-upload.sh"
   "ios-config.sh>scripts/ios-config.sh"
+  "merge-gate-ios.json>.github/merge-gate.json"
 )
 # .NET manifest publishing — the (CommonJS) scanner + a publish workflow that
 # runs it in csharp mode, commits src-manifest.json to main and publishes the
@@ -1076,7 +1093,7 @@ for f in "${TEMPLATE_FILES[@]}"; do
             fi
             rm -f "$rc_tmp"
           fi ;;
-        */scripts/gen-src-manifest.*|scripts/gen-src-manifest.*|*/scripts/render-check.mjs|scripts/render-check.mjs|scripts/xcode-test.sh|scripts/testflight-upload.sh|.github/scripts/todo-sync.cjs)
+        */scripts/gen-src-manifest.*|scripts/gen-src-manifest.*|*/scripts/render-check.mjs|scripts/render-check.mjs|scripts/xcode-test.sh|scripts/testflight-upload.sh|.github/scripts/*.cjs)
           gm_src="${f%%>*}"
           rc_tmp="$(mktemp)"
           gm_canon="$(rc_canon_path_any "$SCRIPT_DIR" "$RAW_BASE" "$gm_src" "$rc_tmp")" || gm_canon=""
@@ -1332,7 +1349,7 @@ for f in "${TEMPLATE_FILES[@]}"; do
             fi
             bf_keep "$bf_canon"; rm -f "$bf_tmp"
           fi ;;
-        */scripts/gen-src-manifest.*|scripts/gen-src-manifest.*|*/scripts/render-check.mjs|scripts/render-check.mjs|scripts/xcode-test.sh|scripts/testflight-upload.sh|.github/scripts/todo-sync.cjs)
+        */scripts/gen-src-manifest.*|scripts/gen-src-manifest.*|*/scripts/render-check.mjs|scripts/render-check.mjs|scripts/xcode-test.sh|scripts/testflight-upload.sh|.github/scripts/*.cjs)
           # Verbatim, no placeholders; dest may be WORKING_DIR-prefixed (see
           # dest_path_for) while history is walked at the plain SRC path.
           bf_tmp="$(mktemp)"

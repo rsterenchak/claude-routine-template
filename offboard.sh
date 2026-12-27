@@ -85,6 +85,11 @@ CHROME=(
   ".github/workflows/claude-triage.yml|.github/workflows/claude-triage.yml"
   ".github/workflows/claude-todo-sync.yml|.github/workflows/claude-todo-sync.yml"
   ".github/scripts/todo-sync.cjs|.github/scripts/todo-sync.cjs"
+  ".github/workflows/claude-unattended.yml|.github/workflows/claude-unattended.yml"
+  ".github/workflows/claude-run-trigger.yml|.github/workflows/claude-run-trigger.yml"
+  ".github/scripts/unattended.cjs|.github/scripts/unattended.cjs"
+  ".github/scripts/run-trigger.cjs|.github/scripts/run-trigger.cjs"
+  ".github/scripts/merge-gate.cjs|.github/scripts/merge-gate.cjs"
   ".github/workflows/claude-derive.yml|.github/workflows/claude-derive.yml"
   ".github/workflows/claude-scan.yml|.github/workflows/claude-scan.yml"
   ".github/workflows/claude-complexity-scan.yml|.github/workflows/claude-complexity-scan.yml"
@@ -118,6 +123,7 @@ AUTHORED=(
   "project.md"
   "TODO.md"
   "scripts/ios-config.sh"
+  ".github/merge-gate.json"
 )
 # Repo secrets onboard.sh sets.
 SECRETS=(

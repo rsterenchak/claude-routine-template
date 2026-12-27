@@ -10,7 +10,9 @@ name: Test
 #   scripts/xcode-test.sh on that branch before it opened and merged the PR,
 #   and the push to main that follows is tested here.
 # - once a day on main, to catch a runner or Xcode change that breaks the build.
-# - by hand, from the Actions tab.
+# - by hand, from the Actions tab, and by the merge gate, which starts it on the
+#   branch of a run it has to judge (merge-gate.json, checks.start). Neither
+#   leads to an upload.
 #
 # The runner is the repository variable CI_RUNNER, which onboarding sets; it
 # has to be a macOS runner with Xcode. Without the variable it falls back to
@@ -29,6 +31,7 @@ on:
       - '.claude/**'
       - '.github/scripts/**'
       - '.github/workflows/claude-*.yml'
+      - '.github/merge-gate.json'
   pull_request:
     paths-ignore:
       - '**.md'
@@ -36,6 +39,7 @@ on:
       - '.claude/**'
       - '.github/scripts/**'
       - '.github/workflows/claude-*.yml'
+      - '.github/merge-gate.json'
   schedule:
     - cron: '17 11 * * *'
   workflow_dispatch:
