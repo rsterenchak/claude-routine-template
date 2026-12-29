@@ -164,6 +164,50 @@ describe('checks.start', function () {
     });
 });
 
+// Some runs write the completion date on a line of its own, as the entry format
+// in CLAUDE.md shows it, instead of at the end of the ticked title.
+describe('the completion date on its own line', function () {
+    const ENTRY = BACKLOG.split('\n').slice(2, 7).join('\n');
+    const MARKER = ' ' + ENTRY.split('\n')[4];
+    const DATE = '+  - Completed: 2026-12-29';
+    const FILE_LINE = '   - File: `' + SRC + '`';
+    const TICKED = ['@@ -3,5 +3,6 @@', '-' + TITLE, '+' + TITLE.replace('[ ]', '[x]')];
+    const problem = function (lines) { return gate.backlogChangeProblem(lines.join('\n'), ENTRY); };
+
+    it('accepts one date right above the entry\'s marker, with or without the pull request', function () {
+        assert.equal(problem(TICKED.concat([FILE_LINE, DATE, MARKER])), '');
+        assert.equal(problem(TICKED.concat([FILE_LINE, DATE + ' (PR #67)', MARKER])), '');
+    });
+    it('accepts it in a part of the diff of its own, as a long entry gives it', function () {
+        assert.equal(problem(TICKED.concat(['   - Type: bug', '@@ -20,2 +20,3 @@', FILE_LINE, DATE, MARKER])), '');
+    });
+    it('merges a run that wrote it', async function () {
+        const tick = Object.assign({}, TICK, { additions: 2, patch: TICKED.concat([FILE_LINE, DATE, MARKER]).join('\n') });
+        const r = await judge({ files: [CHANGE, tick] });
+        assert.equal(r.merged, true);
+    });
+    it('refuses a second date line', function () {
+        assert.match(problem(TICKED.concat([FILE_LINE, DATE, DATE, MARKER])), /more than this entry's tick/);
+    });
+    it('refuses anything but the date on it', function () {
+        [' and more', ' (PR 67)', ' '].forEach(function (extra) {
+            assert.match(problem(TICKED.concat([FILE_LINE, DATE + extra, MARKER])), /more than this entry's tick/);
+        });
+        ['+  - Completed: yesterday', '+- Completed: 2026-12-29', '+  - Unattended: yes'].forEach(function (line) {
+            assert.match(problem(TICKED.concat([FILE_LINE, line, MARKER])), /more than this entry's tick/);
+        });
+    });
+    it('refuses it anywhere but right above this entry\'s marker', function () {
+        const other = MARKER.replace(ID, 'cccccccc-0000-4000-8000-000000000003');
+        assert.match(problem(TICKED.concat([DATE, FILE_LINE, MARKER])), /more than this entry's tick/);
+        assert.match(problem(TICKED.concat([FILE_LINE, MARKER, DATE])), /more than this entry's tick/);
+        assert.match(problem(TICKED.concat([FILE_LINE, DATE, other])), /more than this entry's tick/);
+    });
+    it('refuses it without the tick', function () {
+        assert.match(problem(['@@ -6,2 +6,3 @@', FILE_LINE, DATE, MARKER]), /more than this entry's tick/);
+    });
+});
+
 describe('a rules file that lets visual changes through', function () {
     const VIEW = 'App/App/DayView.swift';
     const DRAWS = 'import SwiftUI\n\nstruct DayView: View {}\n';
