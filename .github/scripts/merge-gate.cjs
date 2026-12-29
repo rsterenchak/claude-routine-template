@@ -17,8 +17,8 @@
 // What a run cannot bend: the rules file, the entry's File list and this script
 // are read from the commit the run was started on, never from the run's branch.
 // A change under .github/ is on the never list, so a run cannot merge a change
-// to its own gate. The backlog file may change by exactly one line: this
-// entry's own tick.
+// to its own gate. The backlog file may change by exactly this entry's own tick
+// and the date it was completed.
 //
 // Three more rules are off unless the rules file asks for them:
 //   - `checks.start`: a workflow to start on the pull request's branch, for a
@@ -47,6 +47,8 @@ const RULES_PATH = '.github/merge-gate.json';
 const SAFE_ID_RE = /^[A-Za-z0-9._-]+$/;
 // The note the routine appends to an entry's title line when it ticks it.
 const COMPLETED_SUFFIX_RE = /^ [—-] Completed: \d{4}-\d{2}-\d{2}( \(PR #\d+\))?$/;
+// The same note on a line of its own, as the entry format in CLAUDE.md shows it.
+const COMPLETED_LINE_RE = /^ {2}- Completed: \d{4}-\d{2}-\d{2}( \(PR #\d+\))?$/;
 // Check conclusions that are not a failure.
 const QUIET_CONCLUSIONS = ['success', 'neutral', 'skipped'];
 
@@ -168,17 +170,23 @@ function titleLine(block) {
 
 // Whether a pull request's change to the backlog file is exactly this entry's
 // tick: one line out, the same line back in with its box checked and, at most,
-// the completion note the routine appends. `patch` is the file's diff as the
+// the completion note the routine appends, on that line or on one of its own
+// right above this entry's id marker. `patch` is the file's diff as the
 // pull request files list gives it. Returns '' when it is, else the reason.
 function backlogChangeProblem(patch, entryBlock) {
     if (typeof patch !== 'string' || !patch) return 'the change to the backlog file could not be read';
     const removed = [];
     const added = [];
-    patch.split('\n').forEach(function (line) {
+    const marker = String(entryBlock || '').split('\n').filter(function (l) { return /^\s*<!--\s*id:/.test(l); })[0] || '';
+    let noteLines = 0;
+    patch.split('\n').forEach(function (line, i, all) {
         if (line.indexOf('@@') === 0 || line.indexOf('\\') === 0) return;
         if (line[0] === '-') removed.push(line.slice(1));
-        if (line[0] === '+') added.push(line.slice(1));
+        if (line[0] !== '+') return;
+        if (marker && COMPLETED_LINE_RE.test(line.slice(1)) && all[i + 1] === ' ' + marker) { noteLines += 1; return; }
+        added.push(line.slice(1));
     });
+    if (noteLines > 1) return 'the backlog file changes by more than this entry\'s tick';
     if (removed.length !== 1 || added.length !== 1) {
         return 'the backlog file changes by more than this entry\'s tick';
     }
